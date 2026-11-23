@@ -367,23 +367,28 @@ export default function AppointmentsCalendar() {
 
   // Save new or updated appointment
   const handleSaveNewAppointment = async (aptData: Partial<Appointment>) => {
-    if (appointmentToEdit) {
-      await clinicApi.updateAppointment(appointmentToEdit.id, aptData);
-      setAppointments((prev) =>
-        prev.map((a) => (a.id === appointmentToEdit.id ? { ...a, ...aptData } : a))
-      );
-      setAppointmentToEdit(null);
-    } else {
-      const branchVal = currentBranchId || (aptData.branch ?? undefined);
-      const branchNameVal = currentBranch?.name || aptData.branch_name || undefined;
-      const created = await clinicApi.createAppointment({
-        ...aptData,
-        branch: branchVal,
-        branch_name: branchNameVal
-      });
-      setAppointments((prev) => [created, ...prev]);
+    try {
+      if (appointmentToEdit) {
+        const updated = await clinicApi.updateAppointment(appointmentToEdit.id, aptData);
+        setAppointments((prev) =>
+          prev.map((a) => (a.id === appointmentToEdit.id ? { ...a, ...aptData, ...(updated || {}) } : a))
+        );
+        setAppointmentToEdit(null);
+      } else {
+        const branchVal = currentBranchId || (aptData.branch ?? undefined);
+        const branchNameVal = currentBranch?.name || aptData.branch_name || undefined;
+        const created = await clinicApi.createAppointment({
+          ...aptData,
+          branch: branchVal,
+          branch_name: branchNameVal
+        });
+        setAppointments((prev) => [created, ...prev]);
+      }
+      setIsNewAptModalOpen(false);
+    } catch (err: any) {
+      console.error('Error saving appointment:', err);
+      alert(err?.message || 'Qabulni saqlashda xatolik yuz berdi');
     }
-    setIsNewAptModalOpen(false);
   };
 
   // Selected patient
@@ -570,6 +575,7 @@ export default function AppointmentsCalendar() {
         defaultTime={slotTime}
         selectedDate={dateParam}
         appointmentToEdit={appointmentToEdit}
+        appointments={appointments}
         branchId={currentBranchId || undefined}
         branchName={currentBranch?.name || undefined}
       />

@@ -1,5 +1,6 @@
 'use client';
 
+import { matchesPatientFlexible } from '../lib/patientSearch';
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import Link from 'next/link';
 import * as THREE from 'three';
@@ -1136,13 +1137,7 @@ export default function KeynoteDentalPhotoProtocol({
 
   const filteredPatients = internalPatients.filter((p) => {
     if (!searchQuery.trim()) return false;
-    const q = searchQuery.toLowerCase();
-    return (
-      p.full_name?.toLowerCase().includes(q) ||
-      p.phone?.toLowerCase().includes(q) ||
-      ((p as any).card_number && String((p as any).card_number).toLowerCase().includes(q)) ||
-      p.id.toString().includes(q)
-    );
+    return matchesPatientFlexible(p, searchQuery);
   });
 
   const handleSelectPatient = (p: Patient) => {

@@ -1,3 +1,4 @@
+import { matchesPatientFlexible } from './patientSearch';
 import { apiFetch, ApiError, reportApiError } from './http';
 import { hydratePatientRecords, readPatientRecord, savePatientRecord, primeLocalPatientRecord } from './patientRecords';
 import {
@@ -995,29 +996,52 @@ export const clinicApi = {
     if (demoBlocked()) return null;
     bustApiCache();
     const cid = data.clinic !== undefined ? data.clinic : getActiveClinicId();
+
+    let serverUpdated: Appointment | null = null;
+    try {
+      const res = await apiFetch(`${API_BASE}/appointments/${id}/`, {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(cid ? { 'X-Clinic-ID': String(cid) } : {})
+        },
+        body: JSON.stringify({
+          ...data,
+          clinic: cid || undefined
+        })
+      });
+      if (res.ok) {
+        serverUpdated = await res.json();
+      } else {
+        const errText = await res.text().catch(() => '');
+        console.error('Update appointment server error:', errText);
+      }
+    } catch (e) {
+      if (e instanceof ApiError && !isDemoClinic()) throw e;
+      console.warn('Backend update failed, falling back to local storage:', e);
+    }
+
     if (typeof window !== 'undefined') {
       try {
         const storageKey = getClinicStorageKey('32desk_custom_appointments', cid);
         const stored = localStorage.getItem(storageKey);
         let customApts: Appointment[] = stored ? JSON.parse(stored) : [];
         const index = customApts.findIndex((a) => a.id === id);
+        const payloadToSave = serverUpdated || { ...data, id };
         if (index !== -1) {
-          customApts[index] = { ...customApts[index], ...data };
+          customApts[index] = { ...customApts[index], ...payloadToSave };
           localStorage.setItem(storageKey, JSON.stringify(customApts));
-          return customApts[index];
         } else {
-          const original = (cid === 1) ? mockAppointments.find((a) => a.id === id) : null;
-          if (original) {
-            const updated = { ...original, ...data };
-            customApts.unshift(updated);
-            localStorage.setItem(storageKey, JSON.stringify(customApts));
-            return updated;
-          }
+          customApts.unshift(payloadToSave as Appointment);
+          localStorage.setItem(storageKey, JSON.stringify(customApts));
         }
-      } catch (e) { if (e instanceof ApiError && !isDemoClinic()) throw e;
+      } catch (e) {
+        if (e instanceof ApiError && !isDemoClinic()) throw e;
         console.error(e);
       }
     }
+
+    if (serverUpdated) return serverUpdated;
 
     if (cid === 1) {
       const apt = mockAppointments.find((a) => a.id === id);
@@ -1026,7 +1050,7 @@ export const clinicApi = {
         return apt;
       }
     }
-    return null;
+    return { id, ...data } as Appointment;
   },
 
   async deleteAppointment(id: number): Promise<{ ok: boolean; error?: string }> {
@@ -2823,8 +2847,8 @@ export const clinicApi = {
     const cid = overrideClinicId !== undefined ? overrideClinicId : getActiveClinicId();
     const q = `${encodeURIComponent(query)}${cid ? `&clinic=${cid}` : ''}`;
     const fallback = (cid === 1) ? {
-      patients: mockPatients.filter(p => p.full_name.toLowerCase().includes(query.toLowerCase()) || p.phone.includes(query)),
-      appointments: mockAppointments.filter(a => a.patient_name.toLowerCase().includes(query.toLowerCase()) || a.treatment_notes.toLowerCase().includes(query.toLowerCase()))
+      patients: mockPatients.filter(p => matchesPatientFlexible(p, query)),
+      appointments: mockAppointments.filter(a => matchesPatientFlexible(a, query))
     } : { patients: [], appointments: [] };
 
     return safeFetch(`${API_BASE}/search/?q=${q}`, fallback);

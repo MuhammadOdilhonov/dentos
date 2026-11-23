@@ -4,6 +4,7 @@ import React, { useState, useEffect, useMemo, useRef, Suspense } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { clinicApi } from '../../lib/api';
 import { Patient, Appointment } from '../../lib/types';
+import { matchesPatientFlexible } from '../../lib/patientSearch';
 import NewPatientModal from '../../components/NewPatientModal';
 import dynamic from 'next/dynamic';
 // Og'ir komponent (Three.js, DICOM, STL) — faqat kerak bo'lganda yuklanadi (tez ochilish uchun).
@@ -250,14 +251,7 @@ function PatientsContent() {
       if (statusFilter === 'good' && !isGood) return false;
 
       if (search.trim()) {
-        const q = search.toLowerCase();
-        const matchName = p.full_name?.toLowerCase().includes(q);
-        const matchPhone = p.phone?.includes(q);
-        const matchId = String(p.id).includes(q);
-        const matchNotes =
-          (p.notes || '').toLowerCase().includes(q) ||
-          (p.medical_history || '').toLowerCase().includes(q);
-        return matchName || matchPhone || matchId || matchNotes;
+        return matchesPatientFlexible(p, search);
       }
       return true;
     });

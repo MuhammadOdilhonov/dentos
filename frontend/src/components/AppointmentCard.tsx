@@ -193,6 +193,11 @@ export default function AppointmentCard({ appointment, onClick, style, doctorCol
                 <span className="font-extrabold text-xs text-slate-900 dark:text-white truncate">
                   {appointment.patient_name}
                 </span>
+                {appointment.patient_phone && (
+                  <span className="text-[10px] text-slate-500 dark:text-slate-400 font-mono truncate hidden sm:inline">
+                    {appointment.patient_phone}
+                  </span>
+                )}
               </div>
               <div
                 className="w-4 h-4 rounded-full flex items-center justify-center shrink-0"
@@ -206,7 +211,7 @@ export default function AppointmentCard({ appointment, onClick, style, doctorCol
             {/* Bottom row: Procedure + Financial Badge */}
             <div className="flex items-center justify-between gap-1 text-[10px] min-w-0">
               <span className="truncate text-slate-600 dark:text-slate-300 font-medium">
-                {appointment.treatment_notes || appointment.procedure || tConsultation}
+                {appointment.treatment_notes || appointment.procedure || ''}
               </span>
 
               {/* Financial Chip */}
@@ -259,18 +264,27 @@ export default function AppointmentCard({ appointment, onClick, style, doctorCol
             {/* Middle: Patient Name & Treatment */}
             <div className="min-w-0">
               <div className="flex items-center justify-between gap-1">
-                <h4 className="font-black text-xs sm:text-[13px] text-slate-900 dark:text-white truncate tracking-tight">
-                  {appointment.patient_name}
-                </h4>
+                <div className="flex items-baseline gap-1.5 min-w-0">
+                  <h4 className="font-black text-xs sm:text-[13px] text-slate-900 dark:text-white truncate tracking-tight">
+                    {appointment.patient_name}
+                  </h4>
+                  {appointment.patient_phone && (
+                    <span className="text-[10px] text-slate-500 dark:text-slate-400 font-mono shrink-0">
+                      {appointment.patient_phone}
+                    </span>
+                  )}
+                </div>
                 {appointment.sms_sent && (
                   <span title="SMS yuborilgan" className="text-emerald-500 shrink-0 ml-1">
                     <MessageSquare className="w-3 h-3" />
                   </span>
                 )}
               </div>
-              <p className="text-[11px] font-semibold text-slate-600 dark:text-slate-300 truncate mt-0.5">
-                {appointment.treatment_notes || appointment.procedure || tConsultation}
-              </p>
+              {(appointment.treatment_notes || appointment.procedure) ? (
+                <p className="text-[11px] font-semibold text-slate-600 dark:text-slate-300 truncate mt-0.5">
+                  {appointment.treatment_notes || appointment.procedure}
+                </p>
+              ) : null}
               {isLarge && appointment.doctor_name && (
                 <div className="flex items-center space-x-1 text-[10px] text-slate-400 mt-0.5 font-medium truncate">
                   <Stethoscope className="w-2.5 h-2.5 shrink-0" />
@@ -283,8 +297,8 @@ export default function AppointmentCard({ appointment, onClick, style, doctorCol
             <div className="pt-1.5 border-t border-slate-100 dark:border-slate-800/80 flex flex-wrap items-center justify-between text-[10px] gap-1 min-w-0">
               {/* Financial badge breakdown */}
               {isZeroPrice ? (
-                <span className="text-[10px] font-bold text-slate-400 italic">
-                  {tConsultation}
+                <span className="text-[10px] font-medium text-slate-400">
+                  —
                 </span>
               ) : hasDebt ? (
                 <div className="flex flex-wrap items-center gap-1 min-w-0">

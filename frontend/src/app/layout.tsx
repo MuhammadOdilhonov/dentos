@@ -6,6 +6,14 @@ import NetworkStatusBar from '../components/NetworkStatusBar';
 export const metadata: Metadata = {
   title: 'dentOS — Zamonaviy Stomatologiya Klinikasi Boshqaruv Tizimi | Dental Cloud CRM',
   description: 'dentOS — zamonaviy stomatologiya klinikalari uchun professional bulutli boshqaruv tizimi: Qabullar (zapis), 32-tish formulasi, rentgen va 3D skanlar arxivi, moliya va shifokor foizlari, zubnoy texnik laboratoriyasi.',
+  icons: {
+    icon: [
+      { url: '/logo.png', type: 'image/png' },
+      { url: '/favicon.ico', sizes: 'any' },
+    ],
+    shortcut: '/logo.png',
+    apple: '/logo.png',
+  },
 };
 
 export default function RootLayout({
@@ -16,6 +24,9 @@ export default function RootLayout({
   return (
     <html lang="ru" suppressHydrationWarning>
       <head>
+        <link rel="icon" href="/logo.png" type="image/png" />
+        <link rel="shortcut icon" href="/logo.png" type="image/png" />
+        <link rel="apple-touch-icon" href="/logo.png" />
         <script
           dangerouslySetInnerHTML={{
             __html: `

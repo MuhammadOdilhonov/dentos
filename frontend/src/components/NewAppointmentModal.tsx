@@ -1,9 +1,10 @@
 'use client';
 
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { Employee, Patient, Appointment } from '../lib/types';
 import { clinicApi } from '../lib/api';
 import { useI18n } from '../lib/i18n';
+import { matchesPatientFlexible } from '../lib/patientSearch';
 import NaryadModal, { NaryadCartItem } from './NaryadModal';
 import PhoneInput from './PhoneInput';
 import {
@@ -15,12 +16,10 @@ import {
   BellOff,
   Bell,
   FileText,
-  Calculator,
   ChevronDown,
   Check,
-  Armchair,
-  Stethoscope,
-  Building2
+  Building2,
+  Globe
 } from 'lucide-react';
 
 interface NewAppointmentModalProps {
@@ -29,15 +28,30 @@ interface NewAppointmentModalProps {
   onSave: (appointmentData: Partial<Appointment>) => void;
   employees: Employee[];
   patients: Patient[];
+  appointments?: Appointment[];
   defaultDoctorId?: number;
   defaultTime?: string;
   selectedDate?: string;
-  // When opened from a patient page, the patient is pre-selected (like 32desk).
   presetPatient?: Patient | null;
   appointmentToEdit?: Appointment | null;
   branchId?: number;
   branchName?: string;
 }
+
+const DURATION_OPTIONS = [
+  { minutes: 30, labelUz: '30 daqiqa', labelRu: '30 мин.', labelEn: '30 min' },
+  { minutes: 60, labelUz: '1 soat', labelRu: '1ч.', labelEn: '1 hr' },
+  { minutes: 90, labelUz: '1.5 soat', labelRu: '1.5ч.', labelEn: '1.5 hrs' },
+  { minutes: 120, labelUz: '2 soat', labelRu: '2ч.', labelEn: '2 hrs' },
+  { minutes: 150, labelUz: '2.5 soat', labelRu: '2.5ч.', labelEn: '2.5 hrs' },
+  { minutes: 180, labelUz: '3 soat', labelRu: '3ч.', labelEn: '3 hrs' },
+  { minutes: 210, labelUz: '3.5 soat', labelRu: '3.5ч.', labelEn: '3.5 hrs' },
+  { minutes: 240, labelUz: '4 soat', labelRu: '4ч.', labelEn: '4 hrs' },
+  { minutes: 270, labelUz: '4.5 soat', labelRu: '4.5ч.', labelEn: '4.5 hrs' },
+  { minutes: 300, labelUz: '5 soat', labelRu: '5ч.', labelEn: '5 hrs' },
+  { minutes: 330, labelUz: '5.5 soat', labelRu: '5.5ч.', labelEn: '5.5 hrs' },
+  { minutes: 360, labelUz: '6 soat', labelRu: '6ч.', labelEn: '6 hrs' }
+];
 
 export default function NewAppointmentModal({
   isOpen,
@@ -45,6 +59,7 @@ export default function NewAppointmentModal({
   onSave,
   employees,
   patients,
+  appointments = [],
   defaultDoctorId,
   defaultTime = '09:30',
   selectedDate,
@@ -53,15 +68,14 @@ export default function NewAppointmentModal({
   branchId,
   branchName
 }: NewAppointmentModalProps) {
-  const { t, language, tk, tr } = useI18n();
+  const { language, tk, tr } = useI18n();
 
   // Patient search & selection
   const [searchPatientText, setSearchPatientText] = useState('');
   const [selectedPatient, setSelectedPatient] = useState<Patient | null>(null);
 
-  // Inline new patient fields (shown if search doesn't match or user creates new)
+  // Inline new patient fields
   const [inlinePhone, setInlinePhone] = useState('+998 ');
-  const [inlineBirthDate, setInlineBirthDate] = useState('');
   const [inlineGender, setInlineGender] = useState<'Мужчина' | 'Женщина'>('Мужчина');
 
   // Appointment details
@@ -69,17 +83,24 @@ export default function NewAppointmentModal({
   const [serviceName, setServiceName] = useState('');
   const [servicePrice, setServicePrice] = useState<number>(0);
   const [startTime, setStartTime] = useState(defaultTime);
-  const [duration, setDuration] = useState('1ч.');
+  const [durationMinutes, setDurationMinutes] = useState<number>(60);
   const [workplace, setWorkplace] = useState('Кресло 1');
   const [dontNotify, setDontNotify] = useState(false);
-  const [showNoteInput, setShowNoteInput] = useState(false);
   const [treatmentNote, setTreatmentNote] = useState('');
   const [serviceLang, setServiceLang] = useState<'uz' | 'ru' | 'en'>('uz');
 
-  // Optional services (naryad) — booking does NOT strike a naryad; these are just planned.
-  // The actual naryad is struck later from the patient card. Adding services opens the big NaryadModal.
+  // Dropdown popovers
+  const [isTimeDropdownOpen, setIsTimeDropdownOpen] = useState(false);
+  const [isDurationDropdownOpen, setIsDurationDropdownOpen] = useState(false);
+
+  // Optional services (naryad)
   const [showServiceNaryad, setShowServiceNaryad] = useState(false);
   const [addedServices, setAddedServices] = useState<NaryadCartItem[]>([]);
+
+  // Refs for click outside and auto-scrolling
+  const timeDropdownRef = useRef<HTMLDivElement>(null);
+  const durationDropdownRef = useRef<HTMLDivElement>(null);
+  const activeTimeSlotRef = useRef<HTMLDivElement>(null);
 
   // Update default doctor and time when props change
   useEffect(() => {
@@ -92,31 +113,37 @@ export default function NewAppointmentModal({
 
     if (appointmentToEdit) {
       setSearchPatientText(appointmentToEdit.patient_name || '');
-      const pat = patients.find(p => p.id === appointmentToEdit.patient);
+      const pat = patients.find((p) => p.id === appointmentToEdit.patient);
       setSelectedPatient(pat || null);
       setServiceLang(appointmentToEdit.patient_service_lang || pat?.service_lang || 'uz');
       setInlinePhone(appointmentToEdit.patient_phone || '+998 ');
-      setInlineBirthDate('');
       setInlineGender('Мужчина');
       setSelectedDoctorId(appointmentToEdit.doctor || employees[0]?.id || 1);
       setServiceName(appointmentToEdit.procedure || '');
       setServicePrice(appointmentToEdit.price || 0);
+
       try {
         const d = new Date(appointmentToEdit.start_time);
         const hh = String(d.getHours()).padStart(2, '0');
         const mm = String(d.getMinutes()).padStart(2, '0');
         setStartTime(`${hh}:${mm}`);
-        const durMinutes = Math.max(30, Math.round((new Date(appointmentToEdit.end_time).getTime() - d.getTime()) / 60000));
-        if (durMinutes <= 30) setDuration('30мин.');
-        else if (durMinutes <= 60) setDuration('1ч.');
-        else if (durMinutes <= 90) setDuration('1.5ч.');
-        else setDuration('2ч.');
+
+        const durMin = Math.max(
+          30,
+          Math.round((new Date(appointmentToEdit.end_time).getTime() - d.getTime()) / 60000)
+        );
+        // Find closest matching duration
+        const match = DURATION_OPTIONS.reduce((prev, curr) =>
+          Math.abs(curr.minutes - durMin) < Math.abs(prev.minutes - durMin) ? curr : prev
+        );
+        setDurationMinutes(match ? match.minutes : 60);
       } catch {
         setStartTime(defaultTime || '09:30');
+        setDurationMinutes(60);
       }
+
       setWorkplace(appointmentToEdit.chair_name || '');
       setDontNotify(!appointmentToEdit.sms_sent);
-      setShowNoteInput(Boolean(appointmentToEdit.treatment_notes));
       setTreatmentNote(appointmentToEdit.treatment_notes || '');
       setAddedServices([]);
       setShowServiceNaryad(false);
@@ -127,33 +154,47 @@ export default function NewAppointmentModal({
     setSelectedPatient(presetPatient || null);
     setServiceLang(presetPatient?.service_lang || 'uz');
     setInlinePhone('+998 ');
-    setInlineBirthDate('');
     setInlineGender('Мужчина');
     setSelectedDoctorId(defaultDoctorId || employees[0]?.id || 1);
-    setServiceName(''); // service is optional — doctor/admin adds the naryad later
+    setServiceName('');
     setServicePrice(0);
     setStartTime(defaultTime || '09:30');
-    setDuration('1ч.');
-    setWorkplace(''); // chair is optional at booking time
+    setDurationMinutes(60);
+    setWorkplace('');
     setDontNotify(false);
-    setShowNoteInput(false);
     setTreatmentNote('');
     setAddedServices([]);
     setShowServiceNaryad(false);
   }, [isOpen, appointmentToEdit]);
 
-  // Autocomplete search results from patients list
+  // Click outside listener for custom dropdowns
+  useEffect(() => {
+    function handleClickOutside(event: MouseEvent) {
+      if (timeDropdownRef.current && !timeDropdownRef.current.contains(event.target as Node)) {
+        setIsTimeDropdownOpen(false);
+      }
+      if (durationDropdownRef.current && !durationDropdownRef.current.contains(event.target as Node)) {
+        setIsDurationDropdownOpen(false);
+      }
+    }
+    document.addEventListener('mousedown', handleClickOutside);
+    return () => document.removeEventListener('mousedown', handleClickOutside);
+  }, []);
+
+  // Auto-scroll time picker dropdown to current time when opened
+  useEffect(() => {
+    if (isTimeDropdownOpen && activeTimeSlotRef.current) {
+      setTimeout(() => {
+        activeTimeSlotRef.current?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+      }, 50);
+    }
+  }, [isTimeDropdownOpen]);
+
+  // Autocomplete search results from patients list using flexible multi-token matching
   const searchResults = useMemo(() => {
-    if (!searchPatientText.trim() || selectedPatient) return [];
-    const query = searchPatientText.toLowerCase();
-    return patients.filter(
-      (p) => p.full_name.toLowerCase().includes(query) || p.phone.includes(query)
-    );
-  }, [searchPatientText, patients, selectedPatient]);
-
-  const isPatientNotFound = searchPatientText.trim().length > 2 && searchResults.length === 0 && !selectedPatient;
-
-  if (!isOpen) return null;
+    if (!isOpen || !searchPatientText.trim() || selectedPatient) return [];
+    return patients.filter((p) => matchesPatientFlexible(p, searchPatientText));
+  }, [isOpen, searchPatientText, patients, selectedPatient]);
 
   // Selected date formatted
   const activeDate = selectedDate ? new Date(selectedDate) : new Date();
@@ -164,20 +205,83 @@ export default function NewAppointmentModal({
     weekday: 'long'
   });
 
-  // Calculate end time
-  const calculateEndTime = () => {
-    const [h, m] = startTime.split(':').map(Number);
-    let durMinutes = 60;
-    if (duration === '30мин.') durMinutes = 30;
-    if (duration === '1ч.') durMinutes = 60;
-    if (duration === '1.5ч.') durMinutes = 90;
-    if (duration === '2ч.') durMinutes = 120;
+  const baseDateStr =
+    (appointmentToEdit ? appointmentToEdit.start_time.split('T')[0] : null) ||
+    selectedDate ||
+    new Date().toISOString().split('T')[0];
 
-    const totalMinutes = h * 60 + m + durMinutes;
+  // Calculate end time based on durationMinutes
+  const calculateEndTime = () => {
+    const [h, m] = (startTime || '09:30').split(':').map(Number);
+    const validH = isNaN(h) ? 9 : h;
+    const validM = isNaN(m) ? 0 : m;
+    const totalMinutes = validH * 60 + validM + (durationMinutes || 60);
     const endH = Math.floor(totalMinutes / 60) % 24;
     const endM = totalMinutes % 60;
     return `${String(endH).padStart(2, '0')}:${String(endM).padStart(2, '0')}`;
   };
+
+  // Helper: Short patient name "Лолахон Баҳодирова" -> "Лолахон Б."
+  const formatShortName = (full?: string) => {
+    if (!full) return 'Бемор';
+    const parts = full.replace(/^(Dr\.?\s*)/i, '').trim().split(/\s+/).filter(Boolean);
+    if (parts.length <= 1) return parts[0] || 'Бемор';
+    return `${parts[0]} ${parts[1][0].toUpperCase()}.`;
+  };
+
+  // Calculate free and occupied time slots for selected doctor on the date (Picture 4)
+  const { freeSlots, occupiedSlots } = useMemo(() => {
+    if (!isOpen) return { freeSlots: [], occupiedSlots: [] };
+    const docAppts = appointments.filter((a) => {
+      if (a.status === 'cancelled') return false;
+      if (appointmentToEdit && a.id === appointmentToEdit.id) return false;
+      if (a.doctor !== selectedDoctorId) return false;
+      const aDate = a.start_time ? a.start_time.split('T')[0] : '';
+      return aDate === baseDateStr;
+    });
+
+    const parsedAppts = docAppts.map((a) => {
+      const s = new Date(a.start_time);
+      const e = new Date(a.end_time);
+      return {
+        startMin: s.getHours() * 60 + s.getMinutes(),
+        endMin: e.getHours() * 60 + e.getMinutes(),
+        patientName: formatShortName(a.patient_name)
+      };
+    });
+
+    // Slots from 08:00 to 21:00 every 15 minutes
+    const slots: { time: string; minutes: number; isOccupied: boolean; patientName?: string; isLast?: boolean }[] = [];
+    for (let h = 8; h <= 21; h++) {
+      for (const m of [0, 15, 30, 45]) {
+        if (h === 21 && m > 0) break;
+        const totalM = h * 60 + m;
+        const timeStr = `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`;
+        const occ = parsedAppts.find((a) => totalM >= a.startMin && totalM < a.endMin);
+        slots.push({
+          time: timeStr,
+          minutes: totalM,
+          isOccupied: Boolean(occ),
+          patientName: occ?.patientName
+        });
+      }
+    }
+
+    // Mark free slots that are "последнее" (oxirgisi — immediately before a busy slot)
+    for (let i = 0; i < slots.length; i++) {
+      if (!slots[i].isOccupied) {
+        const next = slots[i + 1];
+        if (next && next.isOccupied) {
+          slots[i].isLast = true;
+        }
+      }
+    }
+
+    return {
+      freeSlots: slots.filter((s) => !s.isOccupied),
+      occupiedSlots: slots.filter((s) => s.isOccupied)
+    };
+  }, [appointments, selectedDoctorId, baseDateStr, appointmentToEdit]);
 
   const handleSelectPatient = (patient: Patient) => {
     setSelectedPatient(patient);
@@ -192,29 +296,43 @@ export default function NewAppointmentModal({
     setSearchPatientText('');
   };
 
+  const currentDurationObj =
+    DURATION_OPTIONS.find((d) => d.minutes === durationMinutes) || DURATION_OPTIONS[1];
+
+  const currentDurationLabel =
+    language === 'ru'
+      ? currentDurationObj.labelRu
+      : language === 'uz'
+      ? currentDurationObj.labelUz
+      : currentDurationObj.labelEn;
+
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
 
     const patientName = selectedPatient ? selectedPatient.full_name : searchPatientText.trim();
     if (!patientName) return;
 
-    const patientPhone = selectedPatient ? selectedPatient.phone : inlinePhone;
+    const rawPhone = selectedPatient ? selectedPatient.phone : inlinePhone;
+    const patientPhone = rawPhone && rawPhone.trim() !== '+998' && rawPhone.trim() !== '+998 '
+      ? rawPhone.trim()
+      : '';
+
     const doctor = employees.find((emp) => emp.id === selectedDoctorId);
     const endTimeStr = calculateEndTime();
 
-    const baseDateStr = selectedDate || new Date().toISOString().split('T')[0];
     const startISO = `${baseDateStr}T${startTime}:00`;
     const endISO = `${baseDateStr}T${endTimeStr}:00`;
 
-    // Planned services (from the naryad modal) — no naryad is struck here unless user selected services
     const servicesTotal = addedServices.reduce((s, it) => s + it.price * it.quantity, 0);
     const plannedName = addedServices.length
       ? addedServices.map((s) => s.name).join(', ')
       : serviceName.trim();
     const finalPrice = addedServices.length ? servicesTotal : servicePrice;
 
-    const patientId = selectedPatient?.id || Date.now();
-    if (addedServices.length > 0) {
+    // Preserve existing patient ID if editing, or selected patient ID
+    const patientId = selectedPatient ? selectedPatient.id : (appointmentToEdit?.patient || undefined);
+
+    if (patientId && addedServices.length > 0) {
       const draftItems = addedServices.map((s, idx) => ({
         id: `apt-srv-${Date.now()}-${idx}`,
         name: s.name,
@@ -243,6 +361,12 @@ export default function NewAppointmentModal({
       clinicApi.savePatientNaryads(patientId, [...patientItems, ...clinicApi.getPatientNaryads(patientId)]);
     }
 
+    // Treatment notes: if empty, DO NOT force 'Konsultatsiya'! Save empty or planned service
+    const finalNote = treatmentNote.trim();
+    const combinedNotes = finalNote
+      ? (plannedName ? `${plannedName} • ${finalNote}` : finalNote)
+      : (plannedName || '');
+
     onSave({
       ...(appointmentToEdit ? { id: appointmentToEdit.id } : {}),
       patient: patientId,
@@ -256,7 +380,7 @@ export default function NewAppointmentModal({
       branch_name: branchName || doctor?.branch_name || appointmentToEdit?.branch_name || undefined,
       start_time: startISO,
       end_time: endISO,
-      treatment_notes: treatmentNote ? (plannedName ? `${plannedName} • ${treatmentNote}` : treatmentNote) : (plannedName || 'Konsultatsiya'),
+      treatment_notes: combinedNotes,
       procedure: plannedName || '',
       sms_sent: !dontNotify,
       status: appointmentToEdit ? appointmentToEdit.status : 'unconfirmed',
@@ -266,7 +390,6 @@ export default function NewAppointmentModal({
       chair_name: workplace
     });
 
-    // Bemorning tanlangan xizmat tilini darhol saqlab qo'yamiz
     if (patientId) {
       clinicApi.updatePatientLang(patientId, serviceLang);
     }
@@ -278,373 +401,541 @@ export default function NewAppointmentModal({
       ((e.role === 'deputy_director' || e.role === 'director') &&
         (Boolean(e.chair && e.chair.trim()) ||
           Boolean(e.specialty) ||
-          (Array.isArray(e.schedule_details) && e.schedule_details.some((s) => (s.enabled ?? s.is_workday) && s.intervals && s.intervals.length > 0))))
+          (Array.isArray(e.schedule_details) &&
+            e.schedule_details.some((s) => (s.enabled ?? s.is_workday) && s.intervals && s.intervals.length > 0))))
   );
+
+  if (!isOpen) return null;
 
   return (
     <>
-    <div className="fixed inset-0 z-50 bg-slate-900/20 backdrop-blur-sm flex items-center justify-center p-4 sm:p-6 overflow-y-auto animate-in fade-in duration-150">
-      <div className="bg-white dark:bg-slate-900 rounded-2xl max-w-5xl w-full shadow-2xl border border-slate-200 dark:border-slate-800 my-auto text-slate-900 dark:text-white">
-        {/* Header */}
-        <div className="flex items-center justify-between px-6 py-4 border-b border-slate-200 dark:border-slate-800">
-          <div className="flex items-center gap-3">
-            <h2 className="text-lg font-bold">
-              {appointmentToEdit
-                ? (tr('newapptx.editAppointment'))
-                : tk('new_appointment')}
-            </h2>
-            {branchName && (
-              <span className="inline-flex items-center gap-1 text-xs font-bold px-2.5 py-1 rounded-lg bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-sky-300 border border-blue-200 dark:border-blue-800">
-                <Building2 className="w-3.5 h-3.5" />
-                {branchName}
-              </span>
-            )}
-          </div>
-          <button
-            type="button"
-            onClick={onClose}
-            className="w-8 h-8 rounded-lg text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center justify-center transition"
-          >
-            <X className="w-5 h-5" />
-          </button>
-        </div>
-
-        <form onSubmit={handleSubmit} className="p-6 space-y-4">
-          {/* Пациент */}
-          <div>
-            <label className="flex items-center gap-1.5 text-sm font-medium text-slate-500 dark:text-slate-400 mb-2">
-              <User className="w-4 h-4" />
-              {tk('patient')}
-            </label>
-            <div className="relative">
-              <input
-                type="text"
-                required
-                value={searchPatientText}
-                onChange={(e) => {
-                  setSearchPatientText(e.target.value);
-                  if (selectedPatient) setSelectedPatient(null);
-                }}
-                placeholder={
-                  tk('name_or_phone')
-                }
-                className="w-full text-sm p-3.5 bg-white dark:bg-slate-800 border-2 border-blue-400 focus:border-blue-600 rounded-xl outline-none focus:ring-4 focus:ring-blue-500/10 text-slate-900 dark:text-white transition"
-              />
-              {searchPatientText && (
-                <button
-                  type="button"
-                  onClick={handleClearPatient}
-                  className="absolute right-3.5 top-4 text-slate-400 hover:text-slate-600 text-sm font-bold"
-                >
-                  ✕
-                </button>
+      <div className="fixed inset-0 z-50 bg-slate-900/20 backdrop-blur-sm flex items-center justify-center p-4 sm:p-6 overflow-y-auto animate-in fade-in duration-150">
+        <div className="bg-white dark:bg-slate-900 rounded-2xl max-w-5xl w-full shadow-2xl border border-slate-200 dark:border-slate-800 my-auto text-slate-900 dark:text-white">
+          {/* Header */}
+          <div className="flex items-center justify-between px-6 py-4 border-b border-slate-200 dark:border-slate-800">
+            <div className="flex items-center gap-3">
+              <h2 className="text-lg font-bold">
+                {appointmentToEdit ? tr('newapptx.editAppointment') : tk('new_appointment')}
+              </h2>
+              {branchName && (
+                <span className="inline-flex items-center gap-1 text-xs font-bold px-2.5 py-1 rounded-lg bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-sky-300 border border-blue-200 dark:border-blue-800">
+                  <Building2 className="w-3.5 h-3.5" />
+                  {branchName}
+                </span>
               )}
+            </div>
+            <button
+              type="button"
+              onClick={onClose}
+              className="p-1.5 rounded-lg text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition"
+            >
+              <X className="w-5 h-5" />
+            </button>
+          </div>
 
-              {searchResults.length > 0 && !selectedPatient && (
-                <div className="absolute left-0 right-0 top-16 z-30 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl shadow-xl max-h-56 overflow-y-auto p-1.5 space-y-1">
-                  {searchResults.map((p) => (
-                    <div
-                      key={p.id}
-                      onClick={() => handleSelectPatient(p)}
-                      className="p-2.5 rounded-lg hover:bg-blue-50 dark:hover:bg-slate-700 cursor-pointer flex items-center justify-between text-xs transition"
-                    >
-                      <div className="flex items-center gap-2.5">
-                        <div className="w-7 h-7 rounded-full bg-blue-100 dark:bg-blue-900 text-blue-700 dark:text-blue-300 font-bold flex items-center justify-center text-[10px]">
-                          {p.full_name.slice(0, 2).toUpperCase()}
+          <form onSubmit={handleSubmit} className="p-6 space-y-4">
+            {/* Patient */}
+            <div>
+              <label className="flex items-center gap-1.5 text-sm font-medium text-slate-500 dark:text-slate-400 mb-2">
+                <User className="w-4 h-4" />
+                {tk('patient')}
+              </label>
+              <div className="relative">
+                <input
+                  type="text"
+                  required
+                  value={searchPatientText}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setSearchPatientText(val);
+                    if (selectedPatient) setSelectedPatient(null);
+
+                    // If user types/pastes a phone number inside the name field, auto-populate inlinePhone
+                    const digits = val.replace(/\D/g, '');
+                    if (digits.length >= 7 && (!inlinePhone || inlinePhone === '+998 ')) {
+                      setInlinePhone(digits.startsWith('998') ? `+${digits}` : `+998 ${digits.slice(-9)}`);
+                    }
+                  }}
+                  placeholder={tk('name_or_phone')}
+                  className="w-full text-sm p-3.5 bg-white dark:bg-slate-800 border-2 border-blue-400 focus:border-blue-600 rounded-xl outline-none focus:ring-4 focus:ring-blue-500/10 text-slate-900 dark:text-white transition"
+                />
+                {searchPatientText && (
+                  <button
+                    type="button"
+                    onClick={handleClearPatient}
+                    className="absolute right-3.5 top-4 text-slate-400 hover:text-slate-600 text-sm font-bold"
+                  >
+                    ✕
+                  </button>
+                )}
+
+                {/* Dropdown search results with patient name and phone together */}
+                {searchResults.length > 0 && !selectedPatient && (
+                  <div className="absolute left-0 right-0 top-16 z-30 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl shadow-xl max-h-60 overflow-y-auto p-1.5 space-y-1">
+                    {searchResults.map((p) => (
+                      <div
+                        key={p.id}
+                        onClick={() => handleSelectPatient(p)}
+                        className="p-2.5 rounded-lg hover:bg-blue-50 dark:hover:bg-slate-700 cursor-pointer flex items-center justify-between text-xs transition"
+                      >
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <div className="w-7 h-7 rounded-full bg-blue-100 dark:bg-blue-900 text-blue-700 dark:text-blue-300 font-bold flex items-center justify-center text-[10px] shrink-0">
+                            {p.full_name.slice(0, 2).toUpperCase()}
+                          </div>
+                          <div className="min-w-0">
+                            <p className="font-bold text-slate-900 dark:text-white truncate">{p.full_name}</p>
+                            <p className="text-[11px] text-slate-500 dark:text-slate-400 font-mono">{p.phone}</p>
+                          </div>
                         </div>
-                        <div>
-                          <p className="font-bold text-slate-900 dark:text-white">{p.full_name}</p>
-                          <p className="text-[11px] text-slate-500 dark:text-slate-400">{p.phone}</p>
-                        </div>
+                        <span className="text-[11px] font-semibold text-blue-600 dark:text-sky-400 shrink-0 ml-2">
+                          {tk('select')}
+                        </span>
                       </div>
-                      <span className="text-[11px] font-semibold text-blue-600 dark:text-sky-400">
-                        {tk('select')}
+                    ))}
+                    {/* Add as new patient option */}
+                    <div
+                      onClick={() => {
+                        setSelectedPatient(null);
+                      }}
+                      className="p-2.5 rounded-lg hover:bg-emerald-50 dark:hover:bg-slate-700/80 cursor-pointer flex items-center gap-2 text-xs text-emerald-700 dark:text-emerald-400 font-bold border-t border-slate-100 dark:border-slate-700 transition"
+                    >
+                      <Plus className="w-4 h-4 text-emerald-600 shrink-0" />
+                      <span className="truncate">
+                        + {language === 'ru' ? 'Записать нового пациента' : 'Yangi bemor sifatida yozish'}: "{searchPatientText.trim()}"
                       </span>
                     </div>
-                  ))}
+                  </div>
+                )}
+              </div>
+
+              {/* Selected existing patient badge (shows name and phone together) */}
+              {selectedPatient && (
+                <div className="mt-2.5 p-3 rounded-xl bg-blue-50 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-900 flex items-center justify-between text-xs animate-in fade-in">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <span className="w-2 h-2 rounded-full bg-blue-500 shrink-0" />
+                    <span className="font-bold text-blue-900 dark:text-blue-200 truncate">{selectedPatient.full_name}</span>
+                    <span className="text-slate-600 dark:text-slate-300 font-mono shrink-0">({selectedPatient.phone})</span>
+                  </div>
+                  <div className="flex items-center gap-3 shrink-0">
+                    <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                      {tk('k_27')}: {selectedPatient.balance.toLocaleString()} UZS
+                    </span>
+                    <button
+                      type="button"
+                      onClick={handleClearPatient}
+                      className="p-1 rounded-md text-slate-400 hover:text-rose-500 hover:bg-white dark:hover:bg-slate-800 transition"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {/* If no existing patient is selected and user typed a name, show new patient phone fields */}
+              {!selectedPatient && searchPatientText.trim().length > 0 && (
+                <div className="mt-2.5 p-3.5 bg-slate-50 dark:bg-slate-800/40 border border-slate-200 dark:border-slate-700 rounded-xl space-y-2.5 animate-in fade-in">
+                  <div className="flex items-center justify-between text-xs font-bold text-blue-600 dark:text-sky-400">
+                    <span className="flex items-center gap-1.5">
+                      <Plus className="w-3.5 h-3.5" />
+                      {language === 'ru' ? 'Новый пациент (будет создан с этим номером)' : 'Yangi bemor (ushbu raqam bilan yaratiladi)'}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    <div>
+                      <label className="block text-[11px] font-semibold text-slate-500 dark:text-slate-400 mb-1">
+                        {language === 'ru' ? 'Телефон пациента' : 'Bemor telefoni'}
+                      </label>
+                      <PhoneInput
+                        value={inlinePhone}
+                        onChange={setInlinePhone}
+                        className="text-xs bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg p-2"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-semibold text-slate-500 dark:text-slate-400 mb-1">
+                        {language === 'ru' ? 'Пол' : 'Jinsi'}
+                      </label>
+                      <select
+                        value={inlineGender}
+                        onChange={(e) => setInlineGender(e.target.value as 'Мужчина' | 'Женщина')}
+                        className="w-full text-xs p-2.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg outline-none text-slate-900 dark:text-white"
+                      >
+                        <option value="Мужчина">{tr('newappt.male')}</option>
+                        <option value="Женщина">{tr('newappt.female')}</option>
+                      </select>
+                    </div>
+                  </div>
                 </div>
               )}
             </div>
 
-            {selectedPatient && (
-              <div className="mt-2 p-2.5 rounded-xl bg-blue-50 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-900 flex items-center justify-between text-xs">
-                <div className="flex items-center gap-2">
-                  <span className="w-2 h-2 rounded-full bg-blue-500" />
-                  <span className="font-bold text-blue-900 dark:text-blue-200">{selectedPatient.full_name}</span>
-                  <span className="text-slate-500 dark:text-slate-400">({selectedPatient.phone})</span>
-                </div>
-                <span className="text-[11px] text-slate-500 dark:text-slate-400">
-                  {tk('k_27')}: {selectedPatient.balance.toLocaleString()} UZS
-                </span>
+            {/* Date + time bar */}
+            <div className="flex items-center gap-2 p-3.5 border border-slate-200 dark:border-slate-700 rounded-xl text-sm">
+              <Calendar className="w-4 h-4 text-slate-400" />
+              <span className="font-medium capitalize">{dateFormatted}</span>
+              <span className="text-slate-400">—</span>
+              <span className="font-mono font-semibold">{startTime}</span>
+            </div>
+
+            {/* Doctor / Start / Duration */}
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              {/* Doctor */}
+              <div>
+                <label className="block text-xs font-medium text-slate-500 dark:text-slate-400 mb-1.5">
+                  {tk('doctor')}
+                </label>
+                <select
+                  value={selectedDoctorId}
+                  onChange={(e) => {
+                    setSelectedDoctorId(Number(e.target.value));
+                    setAddedServices([]);
+                  }}
+                  className="w-full text-sm p-2.5 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl outline-none focus:border-blue-500 text-slate-900 dark:text-white"
+                >
+                  {doctors.map((doc) => (
+                    <option key={doc.id} value={doc.id}>
+                      {doc.full_name}
+                    </option>
+                  ))}
+                </select>
               </div>
-            )}
 
-            {isPatientNotFound && (
-              <div className="mt-2 p-3 bg-slate-50 dark:bg-slate-800/40 border border-slate-200 dark:border-slate-700 rounded-xl space-y-2 animate-in fade-in">
-                <div className="flex items-center gap-1.5 text-xs font-bold text-blue-600 dark:text-sky-400">
-                  <Plus className="w-3.5 h-3.5" />
-                  {tk('k_42')}
-                </div>
-                <div className="grid grid-cols-2 gap-2">
-                  <PhoneInput
-                    value={inlinePhone}
-                    onChange={setInlinePhone}
-                    className="text-xs bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg"
-                  />
-                  <select
-                    value={inlineGender}
-                    onChange={(e) => setInlineGender(e.target.value as 'Мужчина' | 'Женщина')}
-                    className="text-xs p-2 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg outline-none"
-                  >
-                    <option value="Мужчина">{tr('newappt.male')}</option>
-                    <option value="Женщина">{tr('newappt.female')}</option>
-                  </select>
-                </div>
+              {/* Start Time (Picture 4 dropdown picker) */}
+              <div className="relative" ref={timeDropdownRef}>
+                <label className="block text-xs font-medium text-slate-500 dark:text-slate-400 mb-1.5">
+                  {tk('start')}
+                </label>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsTimeDropdownOpen(!isTimeDropdownOpen);
+                    setIsDurationDropdownOpen(false);
+                  }}
+                  className="w-full text-sm p-2.5 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl outline-none focus:border-blue-500 font-mono text-slate-900 dark:text-white flex items-center justify-between shadow-2xs hover:border-blue-400 transition"
+                >
+                  <span className="font-bold text-sm">{startTime}</span>
+                  <Clock className="w-4 h-4 text-slate-400" />
+                </button>
+
+                {/* Time Picker Dropdown matching Picture 4 */}
+                {isTimeDropdownOpen && (
+                  <div className="absolute left-0 top-full mt-1.5 z-40 w-64 sm:w-72 bg-white dark:bg-slate-800 rounded-xl shadow-2xl border border-slate-200 dark:border-slate-700 overflow-hidden animate-in fade-in zoom-in-95 duration-100">
+                    <div className="p-2 border-b border-slate-100 dark:border-slate-700 flex items-center justify-between text-xs">
+                      <span className="font-bold text-slate-600 dark:text-slate-300">
+                        {language === 'ru' ? 'Выберите время' : 'Vaqtni tanlang'}
+                      </span>
+                      <input
+                        type="time"
+                        value={startTime}
+                        onChange={(e) => setStartTime(e.target.value)}
+                        className="text-xs p-1 rounded-md border border-slate-200 dark:border-slate-600 bg-slate-50 dark:bg-slate-900 font-mono"
+                      />
+                    </div>
+                    <div className="max-h-64 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-700/60">
+                      {/* Free slots */}
+                      <div className="py-1">
+                        {freeSlots.map((slot) => {
+                          const isSelected = slot.time === startTime;
+                          return (
+                            <div
+                              key={slot.time}
+                              ref={isSelected ? activeTimeSlotRef : null}
+                              onClick={() => {
+                                setStartTime(slot.time);
+                                setIsTimeDropdownOpen(false);
+                              }}
+                              className={`px-3 py-2 text-xs flex items-center justify-between cursor-pointer transition ${
+                                isSelected
+                                  ? 'bg-blue-50 dark:bg-blue-950/70 text-blue-600 dark:text-sky-400 font-bold'
+                                  : 'hover:bg-slate-50 dark:hover:bg-slate-700/60 text-slate-800 dark:text-slate-100'
+                              }`}
+                            >
+                              <span className="font-mono text-sm">{slot.time}</span>
+                              {slot.isLast && (
+                                <span className="text-[11px] text-slate-400 dark:text-slate-500 font-medium">
+                                  {language === 'ru' ? 'последнее' : 'oxirgisi'}
+                                </span>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+
+                      {/* Occupied slots (ЗАНЯТО) */}
+                      {occupiedSlots.length > 0 && (
+                        <div>
+                          <div className="px-3 py-1.5 bg-slate-50 dark:bg-slate-900/60 text-[10px] font-black uppercase tracking-wider text-slate-400">
+                            {language === 'ru' ? 'ЗАНЯТО' : 'BAND'}
+                          </div>
+                          <div className="py-1">
+                            {occupiedSlots.map((slot) => {
+                              const isSelected = slot.time === startTime;
+                              return (
+                                <div
+                                  key={slot.time}
+                                  ref={isSelected ? activeTimeSlotRef : null}
+                                  onClick={() => {
+                                    setStartTime(slot.time);
+                                    setIsTimeDropdownOpen(false);
+                                  }}
+                                  className={`px-3 py-2 text-xs flex items-center justify-between cursor-pointer transition ${
+                                    isSelected
+                                      ? 'bg-amber-50 dark:bg-amber-950/70 text-amber-700 dark:text-amber-300 font-bold'
+                                      : 'hover:bg-amber-50/50 dark:hover:bg-slate-700/40 text-slate-500 dark:text-slate-400'
+                                  }`}
+                                >
+                                  <span className="font-mono text-sm line-through opacity-75">{slot.time}</span>
+                                  <span className="text-xs truncate max-w-[140px] text-slate-600 dark:text-slate-300">
+                                    {slot.patientName}
+                                  </span>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                )}
               </div>
-            )}
-          </div>
 
-          {/* Date + time bar */}
-          <div className="flex items-center gap-2 p-3.5 border border-slate-200 dark:border-slate-700 rounded-xl text-sm">
-            <Calendar className="w-4 h-4 text-slate-400" />
-            <span className="font-medium capitalize">{dateFormatted}</span>
-            <span className="text-slate-400">—</span>
-            <span className="font-mono font-semibold">{startTime}</span>
-          </div>
+              {/* Duration (Davomiylik) — 30 min to 6 hours, 5 visible items with scroll */}
+              <div className="relative" ref={durationDropdownRef}>
+                <label className="block text-xs font-medium text-slate-500 dark:text-slate-400 mb-1.5">
+                  {tk('duration')}
+                </label>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsDurationDropdownOpen(!isDurationDropdownOpen);
+                    setIsTimeDropdownOpen(false);
+                  }}
+                  className="w-full text-sm p-2.5 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl outline-none focus:border-blue-500 text-slate-900 dark:text-white flex items-center justify-between shadow-2xs hover:border-blue-400 transition"
+                >
+                  <span className="font-semibold">{currentDurationLabel}</span>
+                  <ChevronDown className="w-4 h-4 text-slate-400" />
+                </button>
 
-          {/* Doctor / Start / Duration (service is added separately as a naryad below) */}
-          <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
-            <div className="col-span-2 sm:col-span-1">
+                {/* Duration Dropdown: 5 items visible at a time (max-h-[195px]), scrollable */}
+                {isDurationDropdownOpen && (
+                  <div className="absolute left-0 right-0 top-full mt-1.5 z-40 bg-white dark:bg-slate-800 rounded-xl shadow-2xl border border-slate-200 dark:border-slate-700 overflow-hidden animate-in fade-in zoom-in-95 duration-100">
+                    <div className="max-h-[195px] overflow-y-auto divide-y divide-slate-100 dark:divide-slate-700/60">
+                      {DURATION_OPTIONS.map((opt) => {
+                        const isSelected = opt.minutes === durationMinutes;
+                        const label =
+                          language === 'ru'
+                            ? opt.labelRu
+                            : language === 'uz'
+                            ? opt.labelUz
+                            : opt.labelEn;
+                        return (
+                          <div
+                            key={opt.minutes}
+                            onClick={() => {
+                              setDurationMinutes(opt.minutes);
+                              setIsDurationDropdownOpen(false);
+                            }}
+                            className={`h-[39px] px-3.5 flex items-center justify-between text-xs cursor-pointer transition ${
+                              isSelected
+                                ? 'bg-blue-50 dark:bg-blue-950/70 text-blue-600 dark:text-sky-400 font-bold'
+                                : 'hover:bg-slate-50 dark:hover:bg-slate-700/60 text-slate-700 dark:text-slate-200'
+                            }`}
+                          >
+                            <span>{label}</span>
+                            {isSelected && <Check className="w-4 h-4 text-blue-600 dark:text-sky-400" />}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {/* Chair */}
+            <div>
               <label className="block text-xs font-medium text-slate-500 dark:text-slate-400 mb-1.5">
-                {tk('doctor')}
+                {tk('chair')}
               </label>
               <select
-                value={selectedDoctorId}
-                onChange={(e) => { setSelectedDoctorId(Number(e.target.value)); setAddedServices([]); }}
+                value={workplace}
+                onChange={(e) => setWorkplace(e.target.value)}
                 className="w-full text-sm p-2.5 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl outline-none focus:border-blue-500 text-slate-900 dark:text-white"
               >
-                {doctors.map((doc) => (
-                  <option key={doc.id} value={doc.id}>
-                    {doc.full_name}
+                <option value="">{tk('not_set')}</option>
+                {[1, 2, 3, 4].map((num) => (
+                  <option key={num} value={`Кресло ${num}`}>
+                    {`${tk('chair_num')} ${num}`}
                   </option>
                 ))}
               </select>
             </div>
+
+            {/* Services (naryad) */}
             <div>
               <label className="block text-xs font-medium text-slate-500 dark:text-slate-400 mb-1.5">
-                {tk('start')}
+                {tk('services_naryad_optional')}
               </label>
-              <input
-                type="time"
-                value={startTime}
-                onChange={(e) => setStartTime(e.target.value)}
-                className="w-full text-sm p-2.5 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl outline-none focus:border-blue-500 font-mono text-slate-900 dark:text-white"
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-medium text-slate-500 dark:text-slate-400 mb-1.5">
-                {tk('duration')}
-              </label>
-              <select
-                value={duration}
-                onChange={(e) => setDuration(e.target.value)}
-                className="w-full text-sm p-2.5 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl outline-none focus:border-blue-500 text-slate-900 dark:text-white"
-              >
-                <option value="30мин.">30 {tk('dur_min_short')}</option>
-                <option value="1ч.">1 {tk('dur_hour_short')}</option>
-                <option value="1.5ч.">1.5 {tk('dur_hour_short')}</option>
-                <option value="2ч.">2 {tk('dur_hour_short')}</option>
-              </select>
-            </div>
-          </div>
-
-          {/* Chair */}
-          <div>
-            <label className="block text-xs font-medium text-slate-500 dark:text-slate-400 mb-1.5">
-              {tk('chair')}
-            </label>
-            <select
-              value={workplace}
-              onChange={(e) => setWorkplace(e.target.value)}
-              className="w-full text-sm p-2.5 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl outline-none focus:border-blue-500 text-slate-900 dark:text-white"
-            >
-              <option value="">{tk('not_set')}</option>
-              {[1, 2, 3, 4].map((num) => (
-                <option key={num} value={`Кресло ${num}`}>
-                  {`${tk('chair_num')} ${num}`}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          {/* Services (naryad) — booking does NOT strike a naryad; it's optional/planned */}
-          <div>
-            <label className="block text-xs font-medium text-slate-500 dark:text-slate-400 mb-1.5">
-              {tk('services_naryad_optional')}
-            </label>
-            {addedServices.length === 0 ? (
-              <button
-                type="button"
-                onClick={() => setShowServiceNaryad(true)}
-                className="w-full py-6 rounded-2xl border-2 border-dashed border-blue-300 dark:border-blue-800 text-blue-600 dark:text-sky-400 hover:bg-blue-50 dark:hover:bg-blue-950/40 font-bold text-sm flex flex-col items-center justify-center gap-1.5 transition"
-              >
-                <Plus className="w-6 h-6" />
-                <span>{tk('add_a_service')}</span>
-                <span className="text-[11px] font-medium text-slate-400">
-                  {tk('k_47')}
-                </span>
-              </button>
-            ) : (
-              <div className="space-y-2 rounded-2xl border border-slate-200 dark:border-slate-700 p-3">
-                {addedServices.map((s, idx) => (
-                  <div key={idx} className="flex items-center justify-between gap-2 text-sm">
-                    <span className="truncate text-slate-700 dark:text-slate-200">
-                      {s.name}{s.teeth.length ? ` (${s.teeth.join(', ')})` : ''} × {s.quantity}
-                    </span>
-                    <div className="flex items-center gap-2 shrink-0">
-                      <span className="font-bold font-mono">{(s.price * s.quantity).toLocaleString()}</span>
-                      <button
-                        type="button"
-                        onClick={() => setAddedServices((prev) => prev.filter((_, i) => i !== idx))}
-                        className="text-slate-400 hover:text-rose-500"
-                      >
-                        <X className="w-4 h-4" />
-                      </button>
-                    </div>
-                  </div>
-                ))}
-                <div className="flex items-center justify-between pt-2 border-t border-slate-100 dark:border-slate-800 text-sm font-bold">
-                  <span>{tk('k_10')}</span>
-                  <span className="font-mono">
-                    {addedServices.reduce((a, s) => a + s.price * s.quantity, 0).toLocaleString()} UZS
-                  </span>
-                </div>
+              {addedServices.length === 0 ? (
                 <button
                   type="button"
                   onClick={() => setShowServiceNaryad(true)}
-                  className="w-full mt-1 py-2 rounded-xl border border-dashed border-blue-300 dark:border-blue-800 text-blue-600 dark:text-sky-400 hover:bg-blue-50 dark:hover:bg-blue-950/40 text-xs font-bold transition"
+                  className="w-full py-6 rounded-2xl border-2 border-dashed border-blue-300 dark:border-blue-800 text-blue-600 dark:text-sky-400 hover:bg-blue-50 dark:hover:bg-blue-950/40 font-bold text-sm flex flex-col items-center justify-center gap-1.5 transition"
                 >
-                  + {tk('k_48')}
+                  <Plus className="w-6 h-6" />
+                  <span>{tk('add_a_service')}</span>
+                  <span className="text-[11px] font-medium text-slate-400">{tk('k_47')}</span>
                 </button>
+              ) : (
+                <div className="space-y-2 rounded-2xl border border-slate-200 dark:border-slate-700 p-3">
+                  {addedServices.map((s, idx) => (
+                    <div key={idx} className="flex items-center justify-between gap-2 text-sm">
+                      <span className="truncate text-slate-700 dark:text-slate-200">
+                        {s.name}
+                        {s.teeth.length ? ` (${s.teeth.join(', ')})` : ''} × {s.quantity}
+                      </span>
+                      <div className="flex items-center gap-2 shrink-0">
+                        <span className="font-bold font-mono">{(s.price * s.quantity).toLocaleString()}</span>
+                        <button
+                          type="button"
+                          onClick={() => setAddedServices((prev) => prev.filter((_, i) => i !== idx))}
+                          className="text-slate-400 hover:text-rose-500"
+                        >
+                          <X className="w-4 h-4" />
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                  <div className="flex items-center justify-between pt-2 border-t border-slate-100 dark:border-slate-800 text-sm font-bold">
+                    <span>{tk('k_10')}</span>
+                    <span className="font-mono">
+                      {addedServices.reduce((a, s) => a + s.price * s.quantity, 0).toLocaleString()} UZS
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setShowServiceNaryad(true)}
+                    className="w-full mt-1 py-2 rounded-xl border border-dashed border-blue-300 dark:border-blue-800 text-blue-600 dark:text-sky-400 hover:bg-blue-50 dark:hover:bg-blue-950/40 text-xs font-bold transition"
+                  >
+                    + {tk('k_48')}
+                  </button>
+                </div>
+              )}
+            </div>
+
+            {/* Notify toggle + Note (no default 'Konsultatsiya') */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <button
+                type="button"
+                onClick={() => setDontNotify(!dontNotify)}
+                className={`flex items-center gap-2 p-3 rounded-xl border text-sm font-medium transition ${
+                  dontNotify
+                    ? 'bg-amber-50 dark:bg-amber-950/60 border-amber-300 text-amber-800 dark:text-amber-200'
+                    : 'border-slate-200 dark:border-slate-700 text-slate-500 dark:text-slate-400 hover:bg-slate-50 dark:hover:bg-slate-800'
+                }`}
+              >
+                {dontNotify ? <BellOff className="w-4 h-4" /> : <Bell className="w-4 h-4" />}
+                <span>{dontNotify ? tk('k_55') : tk('sms')}</span>
+              </button>
+              <div className="flex items-center gap-2 p-3 rounded-xl border border-slate-200 dark:border-slate-700">
+                <FileText className="w-4 h-4 text-slate-400 shrink-0" />
+                <input
+                  type="text"
+                  value={treatmentNote}
+                  onChange={(e) => setTreatmentNote(e.target.value)}
+                  placeholder={tk('add_a_note')}
+                  className="flex-1 text-sm bg-transparent outline-none text-slate-900 dark:text-white placeholder:text-slate-400"
+                />
+              </div>
+            </div>
+
+            {/* Service Language: Only shown for NEW patients, CLOSED if existing patient */}
+            {!selectedPatient && (
+              <div className="p-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/50 dark:bg-slate-800/40 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 animate-in fade-in">
+                <div className="flex items-center gap-2">
+                  <Globe className="w-4 h-4 text-blue-500 shrink-0" />
+                  <div>
+                    <span className="text-xs font-bold text-slate-700 dark:text-slate-200 block">
+                      {tr('newappt.serviceLanguageRemindersAreSentIn')}
+                    </span>
+                    <span className="text-[11px] text-slate-400">
+                      {tr('newappt.canBeChangedAtAnyTime')}
+                    </span>
+                  </div>
+                </div>
+                <div className="flex items-center gap-1 bg-white dark:bg-slate-900 p-1 rounded-xl border border-slate-200 dark:border-slate-700 shadow-2xs">
+                  <button
+                    type="button"
+                    onClick={() => setServiceLang('uz')}
+                    className={`px-3 py-1 rounded-lg text-xs font-bold transition ${
+                      serviceLang === 'uz'
+                        ? 'bg-blue-600 text-white shadow-xs'
+                        : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                    }`}
+                  >
+                    uz O‘zbek
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setServiceLang('ru')}
+                    className={`px-3 py-1 rounded-lg text-xs font-bold transition ${
+                      serviceLang === 'ru'
+                        ? 'bg-blue-600 text-white shadow-xs'
+                        : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                    }`}
+                  >
+                    RU Русский
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setServiceLang('en')}
+                    className={`px-3 py-1 rounded-lg text-xs font-bold transition ${
+                      serviceLang === 'en'
+                        ? 'bg-blue-600 text-white shadow-xs'
+                        : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                    }`}
+                  >
+                    GB English
+                  </button>
+                </div>
               </div>
             )}
-          </div>
 
-          {/* Notify toggle + Note */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <button
-              type="button"
-              onClick={() => setDontNotify(!dontNotify)}
-              className={`flex items-center gap-2 p-3 rounded-xl border text-sm font-medium transition ${
-                dontNotify
-                  ? 'bg-amber-50 dark:bg-amber-950/60 border-amber-300 text-amber-800 dark:text-amber-200'
-                  : 'border-slate-200 dark:border-slate-700 text-slate-500 dark:text-slate-400 hover:bg-slate-50 dark:hover:bg-slate-800'
-              }`}
-            >
-              {dontNotify ? <BellOff className="w-4 h-4" /> : <Bell className="w-4 h-4" />}
-              <span>
-                {dontNotify
-                  ? tk('k_55')
-                  : tk('sms')}
-              </span>
-            </button>
-            <div className="flex items-center gap-2 p-3 rounded-xl border border-slate-200 dark:border-slate-700">
-              <FileText className="w-4 h-4 text-slate-400 shrink-0" />
-              <input
-                type="text"
-                value={treatmentNote}
-                onChange={(e) => setTreatmentNote(e.target.value)}
-                placeholder={tk('add_a_note')}
-                className="flex-1 text-sm bg-transparent outline-none text-slate-900 dark:text-white placeholder:text-slate-400"
-              />
-            </div>
-          </div>
-
-          {/* Service Language (Xizmat tili — xabarlar shu tilda yuboriladi) */}
-          <div className="p-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/50 dark:bg-slate-800/40 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
-            <div className="flex items-center gap-2">
-              <span className="text-base">🌐</span>
-              <div>
-                <span className="text-xs font-bold text-slate-700 dark:text-slate-200 block">
-                  {tr('newappt.serviceLanguageRemindersAreSentIn')}
-                </span>
-                <span className="text-[11px] text-slate-400">
-                  {tr('newappt.canBeChangedAtAnyTime')}
-                </span>
-              </div>
-            </div>
-            <div className="flex items-center gap-1 bg-white dark:bg-slate-900 p-1 rounded-xl border border-slate-200 dark:border-slate-700 shadow-2xs">
+            {/* Footer */}
+            <div className="flex items-center justify-end gap-2.5 pt-4 border-t border-slate-100 dark:border-slate-800">
               <button
                 type="button"
-                onClick={() => setServiceLang('uz')}
-                className={`px-3 py-1 rounded-lg text-xs font-bold transition ${
-                  serviceLang === 'uz'
-                    ? 'bg-blue-600 text-white shadow-xs'
-                    : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
-                }`}
+                onClick={onClose}
+                className="px-5 py-2.5 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 rounded-xl text-sm font-semibold transition"
               >
-                🇺🇿 O‘zbek
+                {tk('cancel_3')}
               </button>
               <button
-                type="button"
-                onClick={() => setServiceLang('ru')}
-                className={`px-3 py-1 rounded-lg text-xs font-bold transition ${
-                  serviceLang === 'ru'
-                    ? 'bg-blue-600 text-white shadow-xs'
-                    : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
-                }`}
+                type="submit"
+                className="px-6 py-2.5 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-sm font-bold shadow-md shadow-blue-500/25 transition active:scale-95"
               >
-                🇷🇺 Русский
-              </button>
-              <button
-                type="button"
-                onClick={() => setServiceLang('en')}
-                className={`px-3 py-1 rounded-lg text-xs font-bold transition ${
-                  serviceLang === 'en'
-                    ? 'bg-blue-600 text-white shadow-xs'
-                    : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
-                }`}
-              >
-                🇬🇧 English
+                {tk('save')}
               </button>
             </div>
-          </div>
-
-          {/* Footer */}
-          <div className="flex items-center justify-end gap-2.5 pt-4 border-t border-slate-100 dark:border-slate-800">
-            <button
-              type="button"
-              onClick={onClose}
-              className="px-5 py-2.5 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 rounded-xl text-sm font-semibold transition"
-            >
-              {tk('cancel_3')}
-            </button>
-            <button
-              type="submit"
-              className="px-6 py-2.5 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-sm font-bold shadow-md shadow-blue-500/25 transition active:scale-95"
-            >
-              {tk('save')}
-            </button>
-          </div>
-        </form>
+          </form>
+        </div>
       </div>
-    </div>
 
-    {/* Big naryad modal for adding services (booking does not strike the naryad) */}
-    <NaryadModal
-      isOpen={showServiceNaryad}
-      onClose={() => setShowServiceNaryad(false)}
-      patientName={selectedPatient?.full_name || searchPatientText || (tk('k_49'))}
-      patientPhone={selectedPatient?.phone || inlinePhone}
-      patientBalance={selectedPatient?.balance || 0}
-      doctorId={selectedDoctorId}
-      doctorName={employees.find(e => e.id === selectedDoctorId)?.full_name}
-      onSave={(items, _total, _debt, _note, doctorId) => {
-        if (doctorId) setSelectedDoctorId(doctorId);
-        setAddedServices((prev) => doctorId === selectedDoctorId ? [...prev, ...items] : items);
-        setShowServiceNaryad(false);
-      }}
-    />
+      {/* Big naryad modal for adding services */}
+      <NaryadModal
+        isOpen={showServiceNaryad}
+        onClose={() => setShowServiceNaryad(false)}
+        patientName={selectedPatient?.full_name || searchPatientText || tk('k_49')}
+        patientPhone={selectedPatient?.phone || inlinePhone}
+        patientBalance={selectedPatient?.balance || 0}
+        doctorId={selectedDoctorId}
+        doctorName={employees.find((e) => e.id === selectedDoctorId)?.full_name}
+        onSave={(items, _total, _debt, _note, doctorId) => {
+          if (doctorId) setSelectedDoctorId(doctorId);
+          setAddedServices((prev) => (doctorId === selectedDoctorId ? [...prev, ...items] : items));
+          setShowServiceNaryad(false);
+        }}
+      />
     </>
   );
 }

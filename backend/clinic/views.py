@@ -12,6 +12,7 @@ import xml.etree.ElementTree as ET
 import io
 import re
 from django.contrib.auth.hashers import check_password, identify_hasher
+from .search_utils import build_patient_token_q, build_appointment_token_q
 
 def _password_matches(raw, stored):
     try:
@@ -203,10 +204,16 @@ def get_clinic_id(request):
     Extract clinic_id from query params (?clinic=), headers (X-Clinic-ID),
     or auth user.
     """
-    cid = request.query_params.get('clinic') or request.headers.get('X-Clinic-ID') or request.headers.get('X-Clinic-Id')
+    cid = request.query_params.get('clinic') or request.headers.get('X-Clinic-ID') or request.headers.get('X-Clinic-Id') or request.META.get('HTTP_X_CLINIC_ID')
     if cid:
         try:
             return int(cid)
+        except (ValueError, TypeError):
+            pass
+    user = getattr(request, 'user', None)
+    if user and getattr(user, 'clinic_id', None):
+        try:
+            return int(user.clinic_id)
         except (ValueError, TypeError):
             pass
     return None
@@ -644,12 +651,10 @@ class PatientViewSet(TenantViewSet):
         elif not self.request.user.is_superuser:
             return qs.none()
         query = self.request.query_params.get('search', None)
-        if query:
-            qs = qs.filter(
-                Q(full_name__icontains=query) |
-                Q(phone__icontains=query) |
-                Q(id__iexact=query)
-            )
+        if query and query.strip():
+            tokens = query.strip().split()
+            for tok in tokens:
+                qs = qs.filter(build_patient_token_q(tok))
         return qs
 
     def perform_create(self, serializer):
@@ -668,42 +673,74 @@ class AppointmentViewSet(TenantViewSet):
     queryset = Appointment.objects.all().select_related('patient', 'doctor').order_by('start_time')
     serializer_class = AppointmentSerializer
 
-    def create(self, request, *args, **kwargs):
-        data = request.data.copy()
+    def _prepare_appointment_data(self, request, data, instance=None):
+        data = data.copy()
         clinic_id = get_clinic_id(request)
         if clinic_id:
             data['clinic'] = clinic_id
+        elif instance and instance.clinic_id:
+            data['clinic'] = instance.clinic_id
+            clinic_id = instance.clinic_id
 
-        patient = None
-        patient_id = data.get('patient')
-        if data.get('status') == 'blocked':
+        status_val = data.get('status') or (instance.status if instance else None)
+        if status_val == 'blocked':
             data['patient'] = None
         else:
-            if patient_id:
-                patient = Patient.objects.filter(id=patient_id).first()
+            patient = None
+            patient_id = data.get('patient')
+            if patient_id is not None:
+                try:
+                    patient = Patient.objects.filter(id=int(patient_id)).first()
+                except (ValueError, TypeError):
+                    patient = None
+            if patient is None and instance:
+                patient = instance.patient
+
+            p_name = (data.get('patient_name') or '').strip()
+            p_phone = (data.get('patient_phone') or '').strip()
+
             if patient is None:
-                patient = Patient.objects.create(
-                    clinic_id=clinic_id,
-                    full_name=(data.get('patient_name') or 'Yangi bemor').strip() or 'Yangi bemor',
-                    phone=(data.get('patient_phone') or '').strip(),
-                )
-            data['patient'] = patient.id
+                if clinic_id and p_phone:
+                    patient = Patient.objects.filter(clinic_id=clinic_id, phone=p_phone).first()
+                if patient is None and clinic_id and p_name:
+                    patient = Patient.objects.filter(clinic_id=clinic_id, full_name__iexact=p_name).first()
+                if patient is None:
+                    patient = Patient.objects.create(
+                        clinic_id=clinic_id,
+                        full_name=p_name or 'Yangi bemor',
+                        phone=p_phone or '',
+                    )
+            else:
+                update_fields = []
+                if p_name and patient.full_name != p_name:
+                    patient.full_name = p_name
+                    update_fields.append('full_name')
+                if p_phone and patient.phone != p_phone:
+                    patient.phone = p_phone
+                    update_fields.append('phone')
+                if update_fields:
+                    patient.save(update_fields=update_fields)
+
+            data['patient'] = patient.id if patient else None
 
         doctor = None
         doctor_id = data.get('doctor')
         if doctor_id:
-            doctor = Employee.objects.filter(id=doctor_id).first()
+            try:
+                doctor = Employee.objects.filter(id=int(doctor_id)).first()
+            except (ValueError, TypeError):
+                doctor = None
+        elif instance and instance.doctor:
+            doctor = instance.doctor
         if doctor is None:
             doc_qs = Employee.objects.filter(role='doctor', is_active=True)
             if clinic_id:
                 doc_qs = doc_qs.filter(clinic_id=clinic_id)
             doctor = doc_qs.first()
-        if doctor is None:
-            return Response({'detail': 'Shifokor topilmadi'}, status=status.HTTP_400_BAD_REQUEST)
-        data['doctor'] = doctor.id
-
-        if not data.get('branch') and doctor and doctor.branch:
-            data['branch'] = doctor.branch.id
+        if doctor:
+            data['doctor'] = doctor.id
+            if not data.get('branch') and doctor.branch:
+                data['branch'] = doctor.branch.id
 
         svc_lang = data.get('patient_service_lang') or data.get('service_lang')
         if svc_lang and svc_lang in ('uz', 'ru', 'en') and patient:
@@ -711,11 +748,31 @@ class AppointmentViewSet(TenantViewSet):
                 patient.service_lang = svc_lang
                 patient.save(update_fields=['service_lang'])
 
+        return data
+
+    def create(self, request, *args, **kwargs):
+        data = self._prepare_appointment_data(request, request.data)
+        if not data.get('doctor'):
+            return Response({'detail': 'Shifokor topilmadi'}, status=status.HTTP_400_BAD_REQUEST)
+
         serializer = self.get_serializer(data=data)
         serializer.is_valid(raise_exception=True)
         self.perform_create(serializer)
         headers = self.get_success_headers(serializer.data)
         return Response(serializer.data, status=status.HTTP_201_CREATED, headers=headers)
+
+    def update(self, request, *args, **kwargs):
+        partial = kwargs.pop('partial', False)
+        instance = self.get_object()
+        data = self._prepare_appointment_data(request, request.data, instance=instance)
+        serializer = self.get_serializer(instance, data=data, partial=partial)
+        serializer.is_valid(raise_exception=True)
+        self.perform_update(serializer)
+        return Response(serializer.data)
+
+    def partial_update(self, request, *args, **kwargs):
+        kwargs['partial'] = True
+        return self.update(request, *args, **kwargs)
 
     def perform_create(self, serializer):
         clinic_id = get_clinic_id(self.request)
@@ -1020,19 +1077,21 @@ def global_search(request):
         return Response({'patients': [], 'appointments': []})
 
     clinic_id = get_clinic_id(request)
-    p_qs = Patient.objects.filter(
-        Q(full_name__icontains=query) | Q(phone__icontains=query)
-    )
+    tokens = query.split()
+
+    p_qs = Patient.objects.all().order_by('-created_at')
     if clinic_id:
         p_qs = p_qs.filter(clinic_id=clinic_id)
-    patients = p_qs[:10]
+    for tok in tokens:
+        p_qs = p_qs.filter(build_patient_token_q(tok))
+    patients = p_qs[:15]
 
-    a_qs = Appointment.objects.filter(
-        Q(patient__full_name__icontains=query) | Q(treatment_notes__icontains=query)
-    )
+    a_qs = Appointment.objects.all().select_related('patient', 'doctor').order_by('-start_time')
     if clinic_id:
         a_qs = a_qs.filter(clinic_id=clinic_id)
-    appointments = a_qs[:10]
+    for tok in tokens:
+        a_qs = a_qs.filter(build_appointment_token_q(tok))
+    appointments = a_qs[:15]
 
     return Response({
         'patients': PatientSerializer(patients, many=True).data,
