@@ -1,10 +1,10 @@
 'use client';
 
-import React, { useState, useEffect, useMemo, useRef } from 'react';
+import React, { useState, useEffect, useMemo, useRef, useDeferredValue } from 'react';
 import { Employee, Patient, Appointment } from '../lib/types';
 import { clinicApi } from '../lib/api';
 import { useI18n } from '../lib/i18n';
-import { matchesPatientFlexible } from '../lib/patientSearch';
+import { buildPatientMatcher } from '../lib/patientSearch';
 import NaryadModal, { NaryadCartItem } from './NaryadModal';
 import PhoneInput from './PhoneInput';
 import {
@@ -19,7 +19,8 @@ import {
   ChevronDown,
   Check,
   Building2,
-  Globe
+  Globe,
+  Pencil
 } from 'lucide-react';
 
 interface NewAppointmentModalProps {
@@ -53,6 +54,37 @@ const DURATION_OPTIONS = [
   { minutes: 360, labelUz: '6 soat', labelRu: '6ч.', labelEn: '6 hrs' }
 ];
 
+const getLocalDateStr = (d: Date = new Date()) => {
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+};
+
+const addDaysToDateStr = (dateStr: string, days: number) => {
+  const [y, m, d] = dateStr.split('-').map(Number);
+  const dt = y && m && d ? new Date(y, m - 1, d) : new Date();
+  dt.setDate(dt.getDate() + days);
+  return getLocalDateStr(dt);
+};
+
+const UZ_MONTHS = ['yanvar', 'fevral', 'mart', 'aprel', 'may', 'iyun', 'iyul', 'avgust', 'sentabr', 'oktabr', 'noyabr', 'dekabr'];
+const UZ_WEEKDAYS = ['yakshanba', 'dushanba', 'seshanba', 'chorshanba', 'payshanba', 'juma', 'shanba'];
+const RU_MONTHS = ['января', 'февраля', 'марта', 'апреля', 'мая', 'июня', 'июля', 'августа', 'сентября', 'октября', 'ноября', 'декабря'];
+const RU_WEEKDAYS = ['воскресенье', 'понедельник', 'вторник', 'среда', 'четверг', 'пятница', 'суббота'];
+const EN_MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+const EN_WEEKDAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+
+const formatDisplayDate = (dateStr: string, lang: 'uz' | 'ru' | 'en') => {
+  const [y, m, d] = dateStr.split('-').map(Number);
+  if (!y || !m || !d) return dateStr;
+  const dt = new Date(y, m - 1, d);
+  const w = dt.getDay();
+  if (lang === 'uz') return `${d}-${UZ_MONTHS[m - 1]}, ${UZ_WEEKDAYS[w]}`;
+  if (lang === 'ru') return `${d} ${RU_MONTHS[m - 1]}, ${RU_WEEKDAYS[w]}`;
+  return `${EN_MONTHS[m - 1]} ${d}, ${EN_WEEKDAYS[w]}`;
+};
+
 export default function NewAppointmentModal({
   isOpen,
   onClose,
@@ -72,6 +104,7 @@ export default function NewAppointmentModal({
 
   // Patient search & selection
   const [searchPatientText, setSearchPatientText] = useState('');
+  const deferredSearchText = useDeferredValue(searchPatientText);
   const [selectedPatient, setSelectedPatient] = useState<Patient | null>(null);
 
   // Inline new patient fields
@@ -82,6 +115,10 @@ export default function NewAppointmentModal({
   const [selectedDoctorId, setSelectedDoctorId] = useState<number>(defaultDoctorId || employees[0]?.id || 1);
   const [serviceName, setServiceName] = useState('');
   const [servicePrice, setServicePrice] = useState<number>(0);
+  const [appointmentDate, setAppointmentDate] = useState<string>(selectedDate || getLocalDateStr());
+  const [initialDate, setInitialDate] = useState<string>(selectedDate || getLocalDateStr());
+  const [isDatePickerOpen, setIsDatePickerOpen] = useState(false);
+  const [rescheduleReason, setRescheduleReason] = useState(true);
   const [startTime, setStartTime] = useState(defaultTime);
   const [durationMinutes, setDurationMinutes] = useState<number>(60);
   const [workplace, setWorkplace] = useState('Кресло 1');
@@ -97,7 +134,8 @@ export default function NewAppointmentModal({
   const [showServiceNaryad, setShowServiceNaryad] = useState(false);
   const [addedServices, setAddedServices] = useState<NaryadCartItem[]>([]);
 
-  // Refs for click outside and auto-scrolling
+  // Refs for click outside, focus, and auto-scrolling
+  const patientInputRef = useRef<HTMLInputElement>(null);
   const timeDropdownRef = useRef<HTMLDivElement>(null);
   const durationDropdownRef = useRef<HTMLDivElement>(null);
   const activeTimeSlotRef = useRef<HTMLDivElement>(null);
@@ -111,7 +149,13 @@ export default function NewAppointmentModal({
   useEffect(() => {
     if (!isOpen) return;
 
+    setIsDatePickerOpen(false);
+    setRescheduleReason(true);
+
     if (appointmentToEdit) {
+      const editDate = appointmentToEdit.start_time ? appointmentToEdit.start_time.split('T')[0] : (selectedDate || getLocalDateStr());
+      setAppointmentDate(editDate);
+      setInitialDate(editDate);
       setSearchPatientText(appointmentToEdit.patient_name || '');
       const pat = patients.find((p) => p.id === appointmentToEdit.patient);
       setSelectedPatient(pat || null);
@@ -150,6 +194,9 @@ export default function NewAppointmentModal({
       return;
     }
 
+    const initDate = selectedDate || getLocalDateStr();
+    setAppointmentDate(initDate);
+    setInitialDate(initDate);
     setSearchPatientText(presetPatient ? presetPatient.full_name : '');
     setSelectedPatient(presetPatient || null);
     setServiceLang(presetPatient?.service_lang || 'uz');
@@ -165,7 +212,26 @@ export default function NewAppointmentModal({
     setTreatmentNote('');
     setAddedServices([]);
     setShowServiceNaryad(false);
-  }, [isOpen, appointmentToEdit]);
+
+    if (!presetPatient) {
+      const timer = setTimeout(() => {
+        patientInputRef.current?.focus();
+      }, 30);
+      return () => clearTimeout(timer);
+    }
+  }, [isOpen, appointmentToEdit, selectedDate]);
+
+  // Close modal on Escape key
+  useEffect(() => {
+    if (!isOpen || showServiceNaryad) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        onClose();
+      }
+    };
+    document.addEventListener('keydown', handleKeyDown);
+    return () => document.removeEventListener('keydown', handleKeyDown);
+  }, [isOpen, showServiceNaryad, onClose]);
 
   // Click outside listener for custom dropdowns
   useEffect(() => {
@@ -190,25 +256,24 @@ export default function NewAppointmentModal({
     }
   }, [isTimeDropdownOpen]);
 
-  // Autocomplete search results from patients list using flexible multi-token matching
+  // Autocomplete search results from patients list using flexible multi-token matching (deferred & sliced to avoid UI lag)
   const searchResults = useMemo(() => {
-    if (!isOpen || !searchPatientText.trim() || selectedPatient) return [];
-    return patients.filter((p) => matchesPatientFlexible(p, searchPatientText));
-  }, [isOpen, searchPatientText, patients, selectedPatient]);
+    if (!isOpen || !deferredSearchText.trim() || selectedPatient) return [];
+    const matcher = buildPatientMatcher(deferredSearchText);
+    const results: Patient[] = [];
+    for (let i = 0; i < patients.length; i++) {
+      if (matcher(patients[i])) {
+        results.push(patients[i]);
+        if (results.length >= 20) break;
+      }
+    }
+    return results;
+  }, [isOpen, deferredSearchText, patients, selectedPatient]);
 
-  // Selected date formatted
-  const activeDate = selectedDate ? new Date(selectedDate) : new Date();
-  const localeMap = { uz: 'uz-UZ', ru: 'ru-RU', en: 'en-US' };
-  const dateFormatted = activeDate.toLocaleDateString(localeMap[language] || 'ru-RU', {
-    day: 'numeric',
-    month: 'long',
-    weekday: 'long'
-  });
-
-  const baseDateStr =
-    (appointmentToEdit ? appointmentToEdit.start_time.split('T')[0] : null) ||
-    selectedDate ||
-    new Date().toISOString().split('T')[0];
+  // Selected date formatted cleanly for uz/ru/en
+  const baseDateStr = appointmentDate || selectedDate || getLocalDateStr();
+  const dateFormatted = formatDisplayDate(baseDateStr, language);
+  const isRescheduled = Boolean(appointmentToEdit && appointmentDate !== initialDate);
 
   // Calculate end time based on durationMinutes
   const calculateEndTime = () => {
@@ -233,7 +298,7 @@ export default function NewAppointmentModal({
   const { freeSlots, occupiedSlots } = useMemo(() => {
     if (!isOpen) return { freeSlots: [], occupiedSlots: [] };
     const docAppts = appointments.filter((a) => {
-      if (a.status === 'cancelled') return false;
+      if (a.status === 'cancelled' || a.status === 'no_show') return false;
       if (appointmentToEdit && a.id === appointmentToEdit.id) return false;
       if (a.doctor !== selectedDoctorId) return false;
       const aDate = a.start_time ? a.start_time.split('T')[0] : '';
@@ -362,13 +427,35 @@ export default function NewAppointmentModal({
     }
 
     // Treatment notes: if empty, DO NOT force 'Konsultatsiya'! Save empty or planned service
-    const finalNote = treatmentNote.trim();
+    let finalNote = treatmentNote.trim();
+    if (isRescheduled && rescheduleReason) {
+      const rescheduleTag =
+        language === 'ru'
+          ? `Пациент не пришёл, дата перенесена (${initialDate} → ${baseDateStr})`
+          : language === 'en'
+          ? `Patient did not attend, rescheduled (${initialDate} → ${baseDateStr})`
+          : `Bemor kelmadi, keladigan kuni o'zgartirildi (${initialDate} → ${baseDateStr})`;
+      if (!finalNote.includes(rescheduleTag)) {
+        finalNote = finalNote ? `${finalNote} • ${rescheduleTag}` : rescheduleTag;
+      }
+    }
     const combinedNotes = finalNote
       ? (plannedName ? `${plannedName} • ${finalNote}` : finalNote)
       : (plannedName || '');
 
+    const nextStatus = appointmentToEdit
+      ? (isRescheduled && (appointmentToEdit.status === 'no_show' || appointmentToEdit.status === 'late')
+          ? 'unconfirmed'
+          : appointmentToEdit.status)
+      : 'unconfirmed';
+
+    const isSameDayOrPastReschedule = Boolean(
+      appointmentToEdit && isRescheduled && initialDate <= getLocalDateStr() && rescheduleReason
+    );
+
     onSave({
       ...(appointmentToEdit ? { id: appointmentToEdit.id } : {}),
+      ...(isSameDayOrPastReschedule ? { _markOldAsNoShow: true } : {}),
       patient: patientId,
       patient_name: patientName,
       patient_phone: patientPhone,
@@ -383,7 +470,7 @@ export default function NewAppointmentModal({
       treatment_notes: combinedNotes,
       procedure: plannedName || '',
       sms_sent: !dontNotify,
-      status: appointmentToEdit ? appointmentToEdit.status : 'unconfirmed',
+      status: nextStatus,
       color_code: doctor?.color || '#F59E0B',
       price: finalPrice,
       paid_amount: appointmentToEdit ? appointmentToEdit.paid_amount : 0,
@@ -409,8 +496,14 @@ export default function NewAppointmentModal({
 
   return (
     <>
-      <div className="fixed inset-0 z-50 bg-slate-900/20 backdrop-blur-sm flex items-center justify-center p-4 sm:p-6 overflow-y-auto animate-in fade-in duration-150">
-        <div className="bg-white dark:bg-slate-900 rounded-2xl max-w-5xl w-full shadow-2xl border border-slate-200 dark:border-slate-800 my-auto text-slate-900 dark:text-white">
+      <div
+        onClick={onClose}
+        className="fixed inset-0 z-50 bg-slate-900/20 backdrop-blur-sm flex items-center justify-center p-4 sm:p-6 overflow-y-auto animate-in fade-in duration-150"
+      >
+        <div
+          onClick={(e) => e.stopPropagation()}
+          className="bg-white dark:bg-slate-900 rounded-2xl max-w-5xl w-full shadow-2xl border border-slate-200 dark:border-slate-800 my-auto text-slate-900 dark:text-white"
+        >
           {/* Header */}
           <div className="flex items-center justify-between px-6 py-4 border-b border-slate-200 dark:border-slate-800">
             <div className="flex items-center gap-3">
@@ -442,6 +535,7 @@ export default function NewAppointmentModal({
               </label>
               <div className="relative">
                 <input
+                  ref={patientInputRef}
                   type="text"
                   required
                   value={searchPatientText}
@@ -569,12 +663,94 @@ export default function NewAppointmentModal({
               )}
             </div>
 
-            {/* Date + time bar */}
-            <div className="flex items-center gap-2 p-3.5 border border-slate-200 dark:border-slate-700 rounded-xl text-sm">
-              <Calendar className="w-4 h-4 text-slate-400" />
-              <span className="font-medium capitalize">{dateFormatted}</span>
-              <span className="text-slate-400">—</span>
-              <span className="font-mono font-semibold">{startTime}</span>
+            {/* Interactive Date + time bar (clickable to change arrival date / reschedule) */}
+            <div className="space-y-2">
+              <button
+                type="button"
+                onClick={() => setIsDatePickerOpen((prev) => !prev)}
+                className={`w-full flex items-center justify-between gap-2 p-3.5 border rounded-xl text-sm transition cursor-pointer ${
+                  isDatePickerOpen || isRescheduled
+                    ? 'border-blue-400 bg-blue-50/50 dark:bg-blue-950/30 dark:border-blue-700'
+                    : 'border-slate-200 dark:border-slate-700 hover:border-blue-300 dark:hover:border-slate-600 hover:bg-slate-50/70 dark:hover:bg-slate-800/50'
+                }`}
+              >
+                <div className="flex items-center gap-2">
+                  <Calendar className={`w-4 h-4 ${isDatePickerOpen || isRescheduled ? 'text-blue-600 dark:text-sky-400' : 'text-slate-400'}`} />
+                  <span className="font-medium">{dateFormatted}</span>
+                  <span className="text-slate-400">—</span>
+                  <span className="font-mono font-semibold">{startTime}</span>
+                </div>
+                <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-blue-600 dark:text-sky-400">
+                  <Pencil className="w-3.5 h-3.5" />
+                  <span>{language === 'ru' ? 'Изменить дату' : language === 'en' ? 'Change date' : "Kunni o'zgartirish"}</span>
+                </span>
+              </button>
+
+              {isDatePickerOpen && (
+                <div className="p-3 rounded-xl border border-blue-200 dark:border-blue-800 bg-slate-50/80 dark:bg-slate-800/60 flex flex-wrap items-center justify-between gap-2.5 animate-in fade-in duration-150">
+                  <div className="flex items-center gap-2">
+                    <label className="text-xs font-semibold text-slate-600 dark:text-slate-300">
+                      {language === 'ru' ? 'Дата визита:' : language === 'en' ? 'Visit date:' : 'Keladigan sana:'}
+                    </label>
+                    <input
+                      type="date"
+                      value={baseDateStr}
+                      onChange={(e) => {
+                        if (e.target.value) setAppointmentDate(e.target.value);
+                      }}
+                      className="text-xs font-mono font-semibold px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 text-slate-900 dark:text-white outline-none focus:border-blue-500"
+                    />
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {[
+                      { label: language === 'ru' ? 'Сегодня' : language === 'en' ? 'Today' : 'Bugun', val: getLocalDateStr() },
+                      { label: language === 'ru' ? 'Завтра' : language === 'en' ? 'Tomorrow' : 'Ertaga', val: addDaysToDateStr(getLocalDateStr(), 1) },
+                      { label: language === 'ru' ? 'Послезавтра' : language === 'en' ? '+2 days' : 'Indinga', val: addDaysToDateStr(getLocalDateStr(), 2) },
+                      { label: language === 'ru' ? '+1 нед.' : language === 'en' ? '+1 week' : '+1 hafta', val: addDaysToDateStr(getLocalDateStr(), 7) }
+                    ].map((preset) => (
+                      <button
+                        key={preset.label}
+                        type="button"
+                        onClick={() => setAppointmentDate(preset.val)}
+                        className={`px-2.5 py-1 rounded-lg text-xs font-semibold border transition cursor-pointer ${
+                          baseDateStr === preset.val
+                            ? 'bg-blue-600 text-white border-blue-600'
+                            : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:border-blue-400'
+                        }`}
+                      >
+                        {preset.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {isRescheduled && (
+                <div className="px-3.5 py-2.5 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/70 flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <span className="font-medium text-amber-800 dark:text-amber-200">
+                    {language === 'ru'
+                      ? `Дата перенесена: ${formatDisplayDate(initialDate, language)} → ${dateFormatted}`
+                      : language === 'en'
+                      ? `Rescheduled: ${formatDisplayDate(initialDate, language)} → ${dateFormatted}`
+                      : `Keladigan kun o'zgartirildi: ${formatDisplayDate(initialDate, language)} → ${dateFormatted}`}
+                  </span>
+                  <label className="inline-flex items-center gap-1.5 text-amber-900 dark:text-amber-100 font-semibold cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={rescheduleReason}
+                      onChange={(e) => setRescheduleReason(e.target.checked)}
+                      className="rounded border-amber-400 text-blue-600 focus:ring-blue-500"
+                    />
+                    <span>
+                      {language === 'ru'
+                        ? 'Записать «пациент не пришёл»'
+                        : language === 'en'
+                        ? 'Note "did not attend"'
+                        : '«Bemor kelmadi» deb saqlash'}
+                    </span>
+                  </label>
+                </div>
+              )}
             </div>
 
             {/* Doctor / Start / Duration */}

@@ -44,6 +44,12 @@ import {
   AlertTriangle,
   CheckCircle,
   Loader2,
+  RotateCcw,
+  RefreshCw,
+  Box,
+  Camera,
+  FolderX,
+  Archive,
 } from 'lucide-react';
 
 // ────────────────── umumiy uslub tokenlari (bitta joyda — izchillik uchun) ──────────────────
@@ -1203,6 +1209,9 @@ function SuperAdminPageContent() {
           </div>
         </div>
 
+        {/* ── NEW: Cloud (Cloupard S3) Fayllar Boshqaruvi ── */}
+        <CloudFileManager />
+
         {/* Per-clinic breakdown table */}
         <div className={`${CARD} overflow-hidden`}>
           <div className="px-6 py-4 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between">
@@ -1264,6 +1273,839 @@ function SuperAdminPageContent() {
             })}
           </div>
         </div>
+      </div>
+    );
+  }
+
+  function CloudFileManager({ clinicId }: { clinicId?: number }) {
+    // 2 ta asosiy rejim: 'active' (Aktivlar) yoki 'trashed' (Klinika o'chirganlar) | va qo'shimcha 'orphans' (Serverdagi yetim fayllar)
+    const [mode, setMode] = useState<'active' | 'trashed' | 'orphans'>('active');
+    const [activeList, setActiveList] = useState<any[]>([]);
+    const [trashedList, setTrashedList] = useState<any[]>([]);
+    const [orphans, setOrphans] = useState<any[]>([]);
+    const [orphanSummary, setOrphanSummary] = useState<{ total_count: number; total_mb: number; configured?: boolean } | null>(null);
+    const [loading, setLoading] = useState<boolean>(false);
+    const [search, setSearch] = useState<string>('');
+    // 3 ta kategoriya tugmasi: 'all' | 'foto' (Rasmlar & Video) | 'rentgen' (Rentgen & KT) | 'skan' (3D Skanlar)
+    const [kindFilter, setKindFilter] = useState<'all' | 'foto' | 'rentgen' | 'skan'>('all');
+    const [selectedClinic, setSelectedClinic] = useState<number | 'all'>(clinicId || 'all');
+    const [actionLoading, setActionLoading] = useState<number | string | null>(null);
+    const [previewMedia, setPreviewMedia] = useState<any | null>(null);
+    const [stats, setStats] = useState({
+      activeCount: 0,
+      activeMb: 0,
+      trashedCount: 0,
+      trashedMb: 0,
+    });
+
+    const loadData = async () => {
+      setLoading(true);
+      try {
+        const cid = clinicId || (selectedClinic === 'all' ? undefined : selectedClinic);
+
+        const [aRes, tRes] = await Promise.all([
+          clinicApi.listAllMedia({ trashed: '0', clinic: cid }),
+          clinicApi.listAllMedia({ trashed: '1', clinic: cid }),
+        ]);
+
+        const aBytes = aRes.reduce((s: number, m: any) => s + (m.file_size || 0), 0);
+        const tBytes = tRes.reduce((s: number, m: any) => s + (m.file_size || 0), 0);
+        setActiveList(aRes);
+        setTrashedList(tRes);
+        setStats({
+          activeCount: aRes.length,
+          activeMb: Number((aBytes / (1024 * 1024)).toFixed(1)),
+          trashedCount: tRes.length,
+          trashedMb: Number((tBytes / (1024 * 1024)).toFixed(1)),
+        });
+
+        if (mode === 'orphans') {
+          const oRes = await clinicApi.listOrphanMedia();
+          if (oRes.ok) {
+            setOrphans(oRes.orphans || []);
+            setOrphanSummary({ total_count: oRes.total_count, total_mb: oRes.total_mb, configured: oRes.configured });
+          }
+        }
+      } catch (err) {
+        console.error('CloudFileManager loadData error:', err);
+      } finally {
+        setLoading(false);
+      }
+    };
+
+    useEffect(() => {
+      loadData();
+    }, [selectedClinic, clinicId]);
+
+    useEffect(() => {
+      if (mode === 'orphans' && orphans.length === 0) {
+        (async () => {
+          setLoading(true);
+          try {
+            const oRes = await clinicApi.listOrphanMedia();
+            if (oRes.ok) {
+              setOrphans(oRes.orphans || []);
+              setOrphanSummary({ total_count: oRes.total_count, total_mb: oRes.total_mb, configured: oRes.configured });
+            }
+          } finally {
+            setLoading(false);
+          }
+        })();
+      }
+    }, [mode]);
+
+    // Qayta tiklash (Vastanavit)
+    const handleRestore = async (id: number) => {
+      if (!window.confirm('Ushbu fayl bemor kartasiga qayta tiklansinmi?')) return;
+      setActionLoading(id);
+      try {
+        const ok = await clinicApi.restorePatientMedia(id);
+        if (ok) {
+          await loadData();
+          if (previewMedia && previewMedia.id === id) setPreviewMedia(null);
+        } else {
+          alert('Faylni qayta tiklashda xatolik yuz berdi.');
+        }
+      } finally {
+        setActionLoading(null);
+      }
+    };
+
+    // Cloupard'dan butunlay o'chirish (O'chirvoraman)
+    const handlePermanentDelete = async (id: number) => {
+      if (!window.confirm('DIQQAT! Ushbu fayl Cloupard S3 bulutidan BUTUNLAY o‘chiriladi va xotira bo‘shatiladi. Qaytarib bo‘lmaydi. Davom etilsinmi?')) return;
+      setActionLoading(id);
+      try {
+        const ok = await clinicApi.permanentlyDeletePatientMedia(id);
+        if (ok) {
+          await loadData();
+          if (previewMedia && previewMedia.id === id) setPreviewMedia(null);
+        } else {
+          alert('Faylni o‘chirishda xatolik yuz berdi.');
+        }
+      } finally {
+        setActionLoading(null);
+      }
+    };
+
+    // Chiqindilar qutisini butunlay tozalash
+    const handlePurgeAllTrashed = async () => {
+      if (!window.confirm('Chiqindilar qutisidagi BARCHA fayllar Cloupard S3 xotirasidan butunlay yo‘q qilinadi va xotira bo‘shatiladi. Ushbu amalni qaytarib bo‘lmaydi. Davom etilsinmi?')) return;
+      setLoading(true);
+      try {
+        const cid = clinicId || (selectedClinic === 'all' ? undefined : selectedClinic);
+        const res = await clinicApi.purgeTrashedMedia(cid);
+        if (res.ok) {
+          alert(`Muvaffaqiyatli tozalandi: ${res.deleted_count || 0} ta fayl o‘chirildi (${res.freed_mb || 0} MB bo‘shatildi).`);
+          await loadData();
+        } else {
+          alert('Chiqindilar qutisini tozalashda xatolik yuz berdi.');
+        }
+      } finally {
+        setLoading(false);
+      }
+    };
+
+    // Yetim fayllarni tozalash
+    const handlePurgeOrphans = async (keys?: string[]) => {
+      const msg = keys
+        ? 'Tanlangan yetim fayl Cloupard S3 xotirasidan butunlay o‘chirilsinmi?'
+        : 'Cloupard S3 xotirasidagi BARCHA yetim (bazasiz) fayllar tozalanadi va xotira bo‘shatiladi. Davom etilsinmi?';
+      if (!window.confirm(msg)) return;
+      setLoading(true);
+      try {
+        const res = await clinicApi.purgeOrphanMedia(keys);
+        if (res.ok) {
+          alert(`Muvaffaqiyatli tozalandi: ${res.purged_count || 0} ta yetim fayl Cloupard'dan o‘chirildi.`);
+          await loadData();
+        } else {
+          alert('Yetim fayllarni tozalashda xatolik yuz berdi.');
+        }
+      } finally {
+        setLoading(false);
+      }
+    };
+
+    // 3 ta kategoriya bo'yicha statistika (joriy tanlangan rejim: Aktiv yoki O'chirilganlar uchun)
+    const categoryStats = useMemo(() => {
+      const current = mode === 'active' ? activeList : trashedList;
+      const countOf = (k: string) => current.filter(m => m.kind === k).length;
+      const bytesOf = (k: string) => current.filter(m => m.kind === k).reduce((s, m) => s + (m.file_size || 0), 0);
+      const fmtMb = (bytes: number) => {
+        const mb = bytes / (1024 * 1024);
+        return mb >= 100 ? Math.round(mb) : Number(mb.toFixed(1));
+      };
+
+      return {
+        foto: { count: countOf('foto'), mb: fmtMb(bytesOf('foto')) },
+        rentgen: { count: countOf('rentgen'), mb: fmtMb(bytesOf('rentgen')) },
+        skan: { count: countOf('skan'), mb: fmtMb(bytesOf('skan')) },
+        total: {
+          count: current.length,
+          mb: fmtMb(current.reduce((s, m) => s + (m.file_size || 0), 0))
+        }
+      };
+    }, [mode, activeList, trashedList]);
+
+    // Qidiruv va filtrlash
+    const filteredItems = useMemo(() => {
+      if (mode === 'orphans') {
+        if (!search.trim()) return orphans;
+        const q = search.toLowerCase();
+        return orphans.filter(o => (o.key || '').toLowerCase().includes(q));
+      }
+      const current = mode === 'active' ? activeList : trashedList;
+      return current.filter(m => {
+        if (kindFilter !== 'all' && m.kind !== kindFilter) return false;
+        if (!search.trim()) return true;
+        const q = search.toLowerCase();
+        const pName = (m.patient_name || '').toLowerCase();
+        const pPhone = (m.patient_phone || '').toLowerCase();
+        const fName = (m.file_name || '').toLowerCase();
+        const cName = (m.clinic_name || '').toLowerCase();
+        const dBy = (m.deleted_by || '').toLowerCase();
+        const idStr = String(m.id || '');
+        const pidStr = String(m.patient || '');
+        return pName.includes(q) || pPhone.includes(q) || fName.includes(q) || cName.includes(q) || dBy.includes(q) || idStr.includes(q) || pidStr.includes(q);
+      });
+    }, [activeList, trashedList, orphans, mode, search, kindFilter]);
+
+    return (
+      <div className={`${CARD} p-6 space-y-6 border-sky-200 dark:border-sky-900/60 shadow-sm`}>
+        {/* ── 1-QATOR: Sarlavha va Xotira yonidagi 2 TA ASOSIY TUGMA ── */}
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 pb-4 border-b border-slate-100 dark:border-slate-800">
+          <div className="flex items-center gap-3">
+            <div className="w-11 h-11 rounded-2xl bg-gradient-to-br from-sky-500 to-blue-600 text-white flex items-center justify-center shadow-md shadow-sky-500/20 shrink-0">
+              <Cloud className="w-6 h-6" />
+            </div>
+            <div>
+              <h3 className="font-extrabold text-lg text-slate-900 dark:text-white flex items-center gap-2">
+                Cloud (Cloupard S3) Fayllari
+                <span className="text-[11px] px-2 py-0.5 rounded-full font-bold bg-sky-100 dark:bg-sky-950 text-sky-700 dark:text-sky-300">
+                  SuperAdmin
+                </span>
+              </h3>
+              <p className="text-xs text-slate-500 mt-0.5">
+                Bemor kartasidagi rasmlar, videolar, rentgen/KT va 3D skanlar
+              </p>
+            </div>
+          </div>
+
+          {/* XOTIRANI YONIDAGI 2 TA ASOSIY TUGMA: 1. Aktivlar | 2. O'chirilganlar */}
+          <div className="flex items-center p-1.5 rounded-2xl bg-slate-100 dark:bg-slate-900/90 border border-slate-200 dark:border-slate-800 shadow-inner">
+            {/* 1-TUGMA: Bor / Aktiv fayllar */}
+            <button
+              type="button"
+              onClick={() => { setMode('active'); }}
+              className={`px-4 sm:px-5 py-2.5 rounded-xl text-xs font-extrabold flex items-center gap-2.5 transition-all duration-200 ${
+                mode === 'active'
+                  ? 'bg-sky-600 text-white shadow-lg shadow-sky-600/30 ring-2 ring-sky-400/40 scale-[1.02]'
+                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-white/60 dark:hover:bg-slate-800/60'
+              }`}
+            >
+              <CheckCircle2 className={`w-4 h-4 ${mode === 'active' ? 'text-sky-200' : 'text-emerald-500'}`} />
+              <span className="text-sm">Aktivlar</span>
+              <span className={`px-2 py-0.5 rounded-full text-[11px] font-black ${
+                mode === 'active' ? 'bg-sky-700 text-white' : 'bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300'
+              }`}>
+                {activeList.length} ta • {stats.activeMb} MB
+              </span>
+            </button>
+
+            {/* 2-TUGMA: Klinika xodimlari o'chirgan fayllar */}
+            <button
+              type="button"
+              onClick={() => { setMode('trashed'); }}
+              className={`px-4 sm:px-5 py-2.5 rounded-xl text-xs font-extrabold flex items-center gap-2.5 transition-all duration-200 ${
+                mode === 'trashed'
+                  ? 'bg-amber-600 text-white shadow-lg shadow-amber-600/30 ring-2 ring-amber-400/40 scale-[1.02]'
+                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-white/60 dark:hover:bg-slate-800/60'
+              }`}
+            >
+              <Trash2 className={`w-4 h-4 ${mode === 'trashed' ? 'text-amber-200' : 'text-amber-500'}`} />
+              <span className="text-sm">O‘chirilganlar</span>
+              <span className={`px-2 py-0.5 rounded-full text-[11px] font-black ${
+                mode === 'trashed' ? 'bg-amber-700 text-white' : 'bg-amber-100 dark:bg-amber-950/80 text-amber-800 dark:text-amber-300'
+              }`}>
+                {trashedList.length} ta • {stats.trashedMb} MB
+              </span>
+            </button>
+          </div>
+        </div>
+
+        {/* ── 2-QATOR: 3 TA KATEGORIYA TUGMASI (Rasmlar & Video, Rentgen, 3D Skan) ── */}
+        <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 pt-1">
+          <div className="flex flex-wrap items-center gap-2">
+            {/* Barchasi */}
+            <button
+              type="button"
+              onClick={() => setKindFilter('all')}
+              className={`px-3.5 py-2 rounded-xl text-xs font-bold transition flex items-center gap-1.5 ${
+                kindFilter === 'all'
+                  ? 'bg-slate-900 dark:bg-white text-white dark:text-slate-900 shadow-sm'
+                  : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
+              }`}
+            >
+              <span>Barchasi</span>
+              <span className="px-1.5 py-0.2 rounded-full text-[10px] font-bold bg-black/15 dark:bg-white/20">
+                {categoryStats.total.count}
+              </span>
+            </button>
+
+            {/* 1. Rasmlar & Videolar */}
+            <button
+              type="button"
+              onClick={() => setKindFilter('foto')}
+              className={`px-3.5 py-2 rounded-xl text-xs font-bold transition flex items-center gap-2 shadow-sm ${
+                kindFilter === 'foto'
+                  ? 'bg-sky-600 text-white shadow-sky-500/20 ring-2 ring-sky-400'
+                  : 'bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 hover:border-sky-400'
+              }`}
+            >
+              <Camera className="w-4 h-4 text-sky-500 dark:text-sky-400" />
+              <span>Rasmlar & Videolar</span>
+              <span className={`px-2 py-0.5 rounded-full text-[11px] font-bold ${
+                kindFilter === 'foto' ? 'bg-sky-700 text-white' : 'bg-sky-50 dark:bg-sky-950 text-sky-700 dark:text-sky-300'
+              }`}>
+                {categoryStats.foto.count} ta • {categoryStats.foto.mb} MB
+              </span>
+            </button>
+
+            {/* 2. Rentgen & KT */}
+            <button
+              type="button"
+              onClick={() => setKindFilter('rentgen')}
+              className={`px-3.5 py-2 rounded-xl text-xs font-bold transition flex items-center gap-2 shadow-sm ${
+                kindFilter === 'rentgen'
+                  ? 'bg-emerald-600 text-white shadow-emerald-500/20 ring-2 ring-emerald-400'
+                  : 'bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 hover:border-emerald-400'
+              }`}
+            >
+              <Activity className="w-4 h-4 text-emerald-500 dark:text-emerald-400" />
+              <span>Rentgen & KT</span>
+              <span className={`px-2 py-0.5 rounded-full text-[11px] font-bold ${
+                kindFilter === 'rentgen' ? 'bg-emerald-700 text-white' : 'bg-emerald-50 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300'
+              }`}>
+                {categoryStats.rentgen.count} ta • {categoryStats.rentgen.mb} MB
+              </span>
+            </button>
+
+            {/* 3. 3D Skan */}
+            <button
+              type="button"
+              onClick={() => setKindFilter('skan')}
+              className={`px-3.5 py-2 rounded-xl text-xs font-bold transition flex items-center gap-2 shadow-sm ${
+                kindFilter === 'skan'
+                  ? 'bg-purple-600 text-white shadow-purple-500/20 ring-2 ring-purple-400'
+                  : 'bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 hover:border-purple-400'
+              }`}
+            >
+              <Box className="w-4 h-4 text-purple-500 dark:text-purple-400" />
+              <span>3D Skanlar</span>
+              <span className={`px-2 py-0.5 rounded-full text-[11px] font-bold ${
+                kindFilter === 'skan' ? 'bg-purple-700 text-white' : 'bg-purple-50 dark:bg-purple-950 text-purple-700 dark:text-purple-300'
+              }`}>
+                {categoryStats.skan.count} ta • {categoryStats.skan.mb} MB
+              </span>
+            </button>
+          </div>
+
+          {/* Qo'shimcha amallar: Serverdagi yetim fayllarni ko'rish & Yangilash */}
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => setMode(mode === 'orphans' ? 'active' : 'orphans')}
+              className={`px-3 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1.5 transition ${
+                mode === 'orphans'
+                  ? 'bg-purple-600 text-white shadow-purple-500/20'
+                  : 'bg-slate-50 dark:bg-slate-800/60 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700 hover:border-purple-400'
+              }`}
+              title="Cloupard S3'da jismonan bor, lekin bazada yozuvi qolmagan yetim fayllar"
+            >
+              <FolderX className="w-3.5 h-3.5 text-purple-400" />
+              <span>Serverdagi yetim fayllar</span>
+              {orphanSummary && orphanSummary.total_count > 0 && (
+                <span className="px-1.5 py-0.2 rounded-full text-[10px] bg-purple-500 text-white font-black">
+                  {orphanSummary.total_count}
+                </span>
+              )}
+            </button>
+
+            <button
+              type="button"
+              onClick={loadData}
+              disabled={loading}
+              className="p-2 rounded-xl border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
+              title="Yangilash"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin text-sky-500' : ''}`} />
+            </button>
+          </div>
+        </div>
+
+        {/* ── 3-QATOR: Holat tushuntirish banneri ── */}
+        {mode === 'active' && (
+          <div className="p-3.5 rounded-xl border border-sky-200 dark:border-sky-800/60 bg-sky-50 dark:bg-sky-950/30 text-sky-900 dark:text-sky-200 text-xs flex items-center justify-between gap-3">
+            <div className="flex items-center gap-2">
+              <CheckCircle className="w-4 h-4 text-sky-600 shrink-0" />
+              <span>
+                <strong>Aktiv fayllar:</strong> Bemor kartalarida, foto-protokol yoki 3D/KT bo‘limida ayni paytda faol ishlayotgan barcha fayllar ({stats.activeCount} ta fayl, {stats.activeMb} MB).
+              </span>
+            </div>
+          </div>
+        )}
+
+        {mode === 'trashed' && (
+          <div className="p-4 rounded-2xl border border-amber-300 dark:border-amber-800/80 bg-amber-50/80 dark:bg-amber-950/30 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
+            <div className="flex items-start gap-2.5">
+              <div className="w-7 h-7 rounded-xl bg-amber-500/20 text-amber-700 dark:text-amber-400 flex items-center justify-center shrink-0 mt-0.5">
+                <AlertTriangle className="w-4 h-4" />
+              </div>
+              <div>
+                <p className="font-bold text-amber-950 dark:text-amber-200 text-sm">
+                  Klinika xodimlari o‘chirgan fayllar ({trashedList.length} ta • {stats.trashedMb} MB)
+                </p>
+                <p className="text-amber-900/80 dark:text-amber-300/80 mt-0.5">
+                  Bu fayllar klinika shifokori yoki administratori tomonidan saytdan o‘chirilgan, lekin Cloupard bulutida saqlanmoqda. Bemor kartasiga qaytarish uchun <strong className="text-emerald-700 dark:text-emerald-300">«Vastanavit»</strong>, Cloupard xotirasini butunlay bo‘shatish uchun <strong className="text-rose-700 dark:text-rose-300">«O‘chirvoraman»</strong> tugmasini bosing.
+                </p>
+              </div>
+            </div>
+            {trashedList.length > 0 && (
+              <button
+                type="button"
+                onClick={handlePurgeAllTrashed}
+                disabled={loading}
+                className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-extrabold text-xs shadow-md shadow-rose-600/20 transition flex items-center gap-2 shrink-0 self-start sm:self-center"
+              >
+                <Trash2 className="w-4 h-4" />
+                <span>Barchasini Cloupard'dan tozalash</span>
+              </button>
+            )}
+          </div>
+        )}
+
+        {mode === 'orphans' && (
+          <div className="p-4 rounded-2xl border border-purple-300 dark:border-purple-800/80 bg-purple-50/80 dark:bg-purple-950/30 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
+            <div className="flex items-start gap-2.5">
+              <div className="w-7 h-7 rounded-xl bg-purple-500/20 text-purple-700 dark:text-purple-400 flex items-center justify-center shrink-0 mt-0.5">
+                <FolderX className="w-4 h-4" />
+              </div>
+              <div>
+                <p className="font-bold text-purple-950 dark:text-purple-200 text-sm">
+                  Serverda avval o‘chirilgan yetim fayllar (Cloupard S3)
+                </p>
+                <p className="text-purple-900/80 dark:text-purple-300/80 mt-0.5">
+                  Cloupard S3 xotirasida jismonan mavjud, lekin bazada bemorga birikmagan qoldiq fayllar yoki eski versiyalar. Cloupard xotirasini bo‘shatish uchun xavfsiz tozalashingiz mumkin.
+                </p>
+              </div>
+            </div>
+            {orphans.length > 0 && (
+              <button
+                type="button"
+                onClick={() => handlePurgeOrphans()}
+                disabled={loading}
+                className="px-4 py-2 rounded-xl bg-purple-600 hover:bg-purple-700 text-white font-extrabold text-xs shadow-md shadow-purple-600/20 transition flex items-center gap-2 shrink-0 self-start sm:self-center"
+              >
+                <Trash2 className="w-4 h-4" />
+                <span>Barcha yetim fayllarni tozalash</span>
+              </button>
+            )}
+          </div>
+        )}
+
+        {/* ── 4-QATOR: Qidiruv va Klinika filtri ── */}
+        <div className="flex flex-col sm:flex-row items-center gap-3">
+          <div className="relative flex-1 w-full">
+            <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
+            <input
+              type="text"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Bemor ismi, telefon, fayl nomi yoki kim o‘chirgan bo‘yicha qidiruv..."
+              className="w-full pl-9 pr-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-sky-500"
+            />
+          </div>
+
+          {mode !== 'orphans' && !clinicId && (
+            <select
+              value={selectedClinic}
+              onChange={(e) => setSelectedClinic(e.target.value === 'all' ? 'all' : Number(e.target.value))}
+              className="px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold text-slate-700 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-sky-500"
+            >
+              <option value="all">Barcha klinikalar</option>
+              {clinics.map((c) => (
+                <option key={c.id} value={c.id}>
+                  {c.name}
+                </option>
+              ))}
+            </select>
+          )}
+        </div>
+
+        {/* Files Table */}
+        <div className="overflow-x-auto rounded-xl border border-slate-200 dark:border-slate-800">
+          <table className="w-full text-left border-collapse text-xs">
+            <thead>
+              <tr className="bg-slate-50 dark:bg-slate-900/80 border-b border-slate-200 dark:border-slate-800 text-slate-500 dark:text-slate-400 font-bold uppercase text-[10px] tracking-wider">
+                <th className="py-3 px-4">Fayl & Kategoriya</th>
+                <th className="py-3 px-4">Bemor (Kimga biriktirilgan)</th>
+                {!clinicId && <th className="py-3 px-4">Klinika</th>}
+                <th className="py-3 px-4">Hajmi</th>
+                <th className="py-3 px-4">{mode === 'trashed' ? 'Kim o‘chirgan & Qachon' : 'Yuklangan sana'}</th>
+                <th className="py-3 px-4 text-right">Amallar</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80">
+              {loading ? (
+                <tr>
+                  <td colSpan={6} className="py-12 text-center text-slate-400">
+                    <Loader2 className="w-6 h-6 animate-spin mx-auto mb-2 text-sky-500" />
+                    <span>Fayllar yuklanmoqda...</span>
+                  </td>
+                </tr>
+              ) : mode === 'orphans' ? (
+                filteredItems.length === 0 ? (
+                  <tr>
+                    <td colSpan={6} className="py-12 text-center text-slate-400">
+                      <CheckCircle2 className="w-8 h-8 text-emerald-500 mx-auto mb-2 opacity-80" />
+                      <p className="font-semibold text-slate-700 dark:text-slate-300">Cloupard'da yetim fayllar topilmadi!</p>
+                      <p className="text-[11px] text-slate-400 mt-0.5">Barcha Cloupard fayllari ma'lumotlar bazasiga to‘liq mos keladi.</p>
+                    </td>
+                  </tr>
+                ) : (
+                  filteredItems.map((o, idx) => (
+                    <tr key={o.key + (o.version_id || idx)} className="hover:bg-slate-50/80 dark:hover:bg-slate-900/50 transition">
+                      <td className="py-3 px-4">
+                        <div className="flex items-center gap-2.5">
+                          <div className="w-8 h-8 rounded-lg bg-purple-100 dark:bg-purple-950/60 text-purple-600 flex items-center justify-center shrink-0">
+                            <FolderX className="w-4 h-4" />
+                          </div>
+                          <div className="min-w-0 max-w-xs">
+                            <p className="font-semibold text-slate-900 dark:text-white truncate" title={o.key}>
+                              {o.key.replace(/^patient_media\//, '')}
+                            </p>
+                            <span className="text-[10px] text-purple-600 font-medium">{o.reason || 'Bazasiz yetim fayl'}</span>
+                          </div>
+                        </div>
+                      </td>
+                      <td className="py-3 px-4 text-slate-400 italic">Bemor bog‘lanmagan</td>
+                      {!clinicId && <td className="py-3 px-4 text-slate-400 italic">—</td>}
+                      <td className="py-3 px-4 font-semibold text-slate-700 dark:text-slate-300 tabular-nums">
+                        {o.size_mb > 0 ? `${o.size_mb} MB` : `${o.size || 0} B`}
+                      </td>
+                      <td className="py-3 px-4 text-slate-500 text-[11px]">
+                        {o.last_modified ? new Date(o.last_modified).toLocaleString('uz-UZ') : '—'}
+                      </td>
+                      <td className="py-3 px-4 text-right">
+                        <div className="flex items-center justify-end gap-1.5">
+                          {o.url && (
+                            <a
+                              href={o.url}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300"
+                              title="Ko‘rish / Yuklab olish"
+                            >
+                              <Eye className="w-3.5 h-3.5" />
+                            </a>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => handlePurgeOrphans([o.key])}
+                            className="p-1.5 rounded-lg border border-rose-200 dark:border-rose-900/60 hover:bg-rose-50 dark:hover:bg-rose-950 text-rose-600"
+                            title="Cloupard'dan butunlay tozalash"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  ))
+                )
+              ) : filteredItems.length === 0 ? (
+                <tr>
+                  <td colSpan={6} className="py-12 text-center text-slate-400">
+                    <Cloud className="w-8 h-8 mx-auto mb-2 opacity-40" />
+                    <p className="font-semibold text-slate-700 dark:text-slate-300">
+                      {mode === 'trashed' ? 'Chiqindilar qutisi bo‘sh' : 'Fayllar topilmadi'}
+                    </p>
+                    <p className="text-[11px] text-slate-400 mt-0.5">
+                      {mode === 'trashed' ? 'Saytdan o‘chirilgan fayllar mavjud emas.' : 'Hozircha birorta ham fayl yuklanmagan.'}
+                    </p>
+                  </td>
+                </tr>
+              ) : (
+                filteredItems.map((m) => {
+                  const isFoto = m.kind === 'foto';
+                  const isRentgen = m.kind === 'rentgen';
+                  const isSkan = m.kind === 'skan';
+                  const mb = Number(((m.file_size || 0) / (1024 * 1024)).toFixed(2));
+                  const isActionBusy = actionLoading === m.id;
+
+                  return (
+                    <tr
+                      key={m.id}
+                      className={`hover:bg-slate-50/80 dark:hover:bg-slate-900/50 transition ${
+                        m.is_deleted ? 'bg-amber-50/20 dark:bg-amber-950/10' : ''
+                      }`}
+                    >
+                      {/* Fayl & Turi */}
+                      <td className="py-3 px-4">
+                        <div className="flex items-center gap-2.5">
+                          <div
+                            className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 ${
+                              isFoto
+                                ? 'bg-sky-100 text-sky-600 dark:bg-sky-950/60 dark:text-sky-300'
+                                : isRentgen
+                                ? 'bg-emerald-100 text-emerald-600 dark:bg-emerald-950/60 dark:text-emerald-300'
+                                : 'bg-purple-100 text-purple-600 dark:bg-purple-950/60 dark:text-purple-300'
+                            }`}
+                          >
+                            {isFoto ? <Camera className="w-4 h-4" /> : isRentgen ? <Activity className="w-4 h-4" /> : <Box className="w-4 h-4" />}
+                          </div>
+                          <div className="min-w-0 max-w-[200px]">
+                            <p className="font-semibold text-slate-900 dark:text-white truncate" title={m.file_name || `Fayl #${m.id}`}>
+                              {m.file_name || `Fayl #${m.id}`}
+                            </p>
+                            <span className="text-[10px] text-slate-400 uppercase font-bold tracking-wider">
+                              {isFoto ? 'Foto/Video' : isRentgen ? 'Rentgen/KT' : '3D Skan'}
+                            </span>
+                          </div>
+                        </div>
+                      </td>
+
+                      {/* Bemor */}
+                      <td className="py-3 px-4">
+                        <p className="font-semibold text-slate-900 dark:text-white">
+                          {m.patient_name || `Bemor #${m.patient}`}
+                        </p>
+                        <p className="text-[11px] text-slate-400 tabular-nums">
+                          {m.patient_phone || `ID: #${m.patient}`}
+                        </p>
+                      </td>
+
+                      {/* Klinika */}
+                      {!clinicId && (
+                        <td className="py-3 px-4 text-slate-700 dark:text-slate-300 font-medium">
+                          {m.clinic_name || `Klinika #${m.clinic}`}
+                        </td>
+                      )}
+
+                      {/* Hajmi */}
+                      <td className="py-3 px-4 font-semibold text-slate-700 dark:text-slate-300 tabular-nums">
+                        {mb > 0.01 ? `${mb} MB` : `${Math.round((m.file_size || 0) / 1024)} KB`}
+                      </td>
+
+                      {/* Sana & Holat */}
+                      <td className="py-3 px-4 text-slate-500 text-[11px]">
+                        {mode === 'trashed' ? (
+                          <div className="space-y-1">
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-bold bg-amber-100 text-amber-900 dark:bg-amber-950/80 dark:text-amber-200 border border-amber-300 dark:border-amber-800">
+                              <Users className="w-3 h-3 text-amber-600" />
+                              {m.deleted_by || 'Klinika xodimi'}
+                            </span>
+                            <p className="text-[10px] text-slate-400">
+                              {m.deleted_at ? new Date(m.deleted_at).toLocaleString('uz-UZ') : 'O‘chirilgan'}
+                            </p>
+                          </div>
+                        ) : (
+                          <div>
+                            <p>{m.uploaded_at ? new Date(m.uploaded_at).toLocaleDateString('uz-UZ') : '—'}</p>
+                            <span className="inline-block px-1.5 py-0.2 rounded text-[10px] font-bold bg-emerald-100 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-300">
+                              Aktiv
+                            </span>
+                          </div>
+                        )}
+                      </td>
+
+                      {/* Amallar */}
+                      <td className="py-3 px-4 text-right">
+                        <div className="flex items-center justify-end gap-1.5">
+                          {/* Ko'rish / Modal */}
+                          <button
+                            type="button"
+                            onClick={() => setPreviewMedia(m)}
+                            className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300 transition"
+                            title="Ko‘rish va batafsil"
+                          >
+                            <Eye className="w-3.5 h-3.5" />
+                          </button>
+
+                          {/* Trashed holatida: Vastanavit & O'chirvoraman */}
+                          {mode === 'trashed' && (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => handleRestore(m.id)}
+                                disabled={isActionBusy}
+                                className="px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs flex items-center gap-1 transition shadow-sm"
+                                title="Bemor kartasiga qayta tiklash (Vastanavit)"
+                              >
+                                {isActionBusy ? <Loader2 className="w-3 h-3 animate-spin" /> : <RotateCcw className="w-3 h-3" />}
+                                <span>Vastanavit</span>
+                              </button>
+
+                              <button
+                                type="button"
+                                onClick={() => handlePermanentDelete(m.id)}
+                                disabled={isActionBusy}
+                                className="px-2.5 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white font-bold text-xs flex items-center gap-1 transition shadow-sm"
+                                title="Cloupard S3 bulutidan butunlay o‘chirish (xotirani bo‘shatadi)"
+                              >
+                                {isActionBusy ? <Loader2 className="w-3 h-3 animate-spin" /> : <Trash2 className="w-3 h-3" />}
+                                <span>O‘chirvoraman</span>
+                              </button>
+                            </>
+                          )}
+
+                          {/* Aktiv holatida: yuklab olish */}
+                          {mode === 'active' && m.file_url && (
+                            <a
+                              href={m.file_url}
+                              target="_blank"
+                              rel="noreferrer"
+                              download
+                              className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300 transition"
+                              title="Yuklab olish"
+                            >
+                              <Download className="w-3.5 h-3.5" />
+                            </a>
+                          )}
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })
+              )}
+            </tbody>
+          </table>
+        </div>
+
+        {/* Media Preview Modal */}
+        {previewMedia && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/70 backdrop-blur-sm animate-in fade-in duration-150">
+            <div className="relative w-full max-w-xl bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-2xl p-6 space-y-5">
+              <div className="flex items-start justify-between pb-3 border-b border-slate-100 dark:border-slate-800">
+                <div>
+                  <h4 className="font-bold text-base text-slate-900 dark:text-white flex items-center gap-2">
+                    {previewMedia.file_name || `Fayl #${previewMedia.id}`}
+                    {previewMedia.is_deleted ? (
+                      <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300">
+                        Chiqindilar qutisida
+                      </span>
+                    ) : (
+                      <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300">
+                        Aktiv
+                      </span>
+                    )}
+                  </h4>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    Bemor: <strong>{previewMedia.patient_name}</strong> {previewMedia.patient_phone ? `(${previewMedia.patient_phone})` : ''} · {previewMedia.clinic_name || ''}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setPreviewMedia(null)}
+                  className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+
+              {/* Preview Container */}
+              <div className="rounded-xl overflow-hidden bg-slate-100 dark:bg-slate-950 flex items-center justify-center min-h-[220px] max-h-[380px] border border-slate-200 dark:border-slate-800">
+                {previewMedia.kind === 'foto' ? (
+                  <img
+                    src={previewMedia.file_url}
+                    alt={previewMedia.file_name}
+                    className="max-h-[360px] w-auto object-contain"
+                  />
+                ) : previewMedia.kind === 'rentgen' ? (
+                  <div className="text-center p-6 space-y-2">
+                    <Activity className="w-12 h-12 text-emerald-500 mx-auto" />
+                    <p className="font-bold text-slate-800 dark:text-slate-200 text-sm">Rentgen / 3D KT Arxiv fayli</p>
+                    <p className="text-xs text-slate-400">{previewMedia.file_name}</p>
+                  </div>
+                ) : (
+                  <div className="text-center p-6 space-y-2">
+                    <Box className="w-12 h-12 text-purple-500 mx-auto" />
+                    <p className="font-bold text-slate-800 dark:text-slate-200 text-sm">3D Skan Model (STL / PLY)</p>
+                    <p className="text-xs text-slate-400">{previewMedia.file_name}</p>
+                  </div>
+                )}
+              </div>
+
+              {/* Details grid */}
+              <div className="grid grid-cols-2 gap-3 text-xs bg-slate-50 dark:bg-slate-950/50 p-3 rounded-xl border border-slate-200 dark:border-slate-800">
+                <div>
+                  <span className="text-slate-400 block text-[10px] uppercase font-bold">Hajmi</span>
+                  <span className="font-semibold text-slate-800 dark:text-slate-200 tabular-nums">
+                    {previewMedia.file_size ? `${(previewMedia.file_size / (1024 * 1024)).toFixed(2)} MB` : '—'}
+                  </span>
+                </div>
+                <div>
+                  <span className="text-slate-400 block text-[10px] uppercase font-bold">Yuklangan vaqt</span>
+                  <span className="font-semibold text-slate-800 dark:text-slate-200">
+                    {previewMedia.uploaded_at ? new Date(previewMedia.uploaded_at).toLocaleString('uz-UZ') : '—'}
+                  </span>
+                </div>
+                {previewMedia.is_deleted && (
+                  <>
+                    <div>
+                      <span className="text-slate-400 block text-[10px] uppercase font-bold">O‘chirilgan sana</span>
+                      <span className="font-semibold text-amber-600 dark:text-amber-400">
+                        {previewMedia.deleted_at ? new Date(previewMedia.deleted_at).toLocaleString('uz-UZ') : '—'}
+                      </span>
+                    </div>
+                    <div>
+                      <span className="text-slate-400 block text-[10px] uppercase font-bold">Kim o‘chirgan</span>
+                      <span className="font-semibold text-slate-800 dark:text-slate-200">
+                        {previewMedia.deleted_by || 'Shifokor'}
+                      </span>
+                    </div>
+                  </>
+                )}
+              </div>
+
+              {/* Action Buttons in Modal */}
+              <div className="flex items-center justify-between pt-2">
+                <div>
+                  {previewMedia.is_deleted && (
+                    <button
+                      type="button"
+                      onClick={() => handlePermanentDelete(previewMedia.id)}
+                      className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-bold text-xs flex items-center gap-1.5 shadow-sm transition"
+                    >
+                      <Trash2 className="w-4 h-4" /> Cloupard'dan butunlay o‘chirish (O‘chirvoraman)
+                    </button>
+                  )}
+                </div>
+                <div className="flex items-center gap-2">
+                  {previewMedia.file_url && (
+                    <a
+                      href={previewMedia.file_url}
+                      target="_blank"
+                      rel="noreferrer"
+                      download
+                      className="px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 font-semibold text-xs text-slate-700 dark:text-slate-200 flex items-center gap-1.5"
+                    >
+                      <Download className="w-3.5 h-3.5" /> Yuklab olish
+                    </a>
+                  )}
+                  {previewMedia.is_deleted && (
+                    <button
+                      type="button"
+                      onClick={() => handleRestore(previewMedia.id)}
+                      className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs flex items-center gap-1.5 shadow-sm transition"
+                    >
+                      <RotateCcw className="w-4 h-4" /> Bemor kartasiga qayta tiklash (Vastanavit)
+                    </button>
+                  )}
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
       </div>
     );
   }
@@ -2010,6 +2852,9 @@ function SuperAdminPageContent() {
                     />
                   )}
                 </div>
+
+                {/* Klinika bo'yicha Cloud (Cloupard S3) Fayllari Boshqaruvi */}
+                <CloudFileManager clinicId={d.clinic.id} />
 
                 {/* ─────────────────────────────────────────────────────────────
                     2. MAIN SERVER STORAGE: Baza, Hisobotlar, Shifokor suratlari

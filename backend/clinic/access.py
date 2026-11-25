@@ -48,7 +48,9 @@ class AccountMiddleware:
         self.get_response = get_response
 
     def __call__(self, request):
-        if not request.path.startswith('/api/') or not settings.ENFORCE_API_AUTH:
+        if not request.path.startswith('/api/'):
+            return self.get_response(request)
+        if not settings.ENFORCE_API_AUTH and COOKIE not in request.COOKIES:
             return self.get_response(request)
         if request.method == 'OPTIONS' or request.path in PUBLIC:
             return self.get_response(request)

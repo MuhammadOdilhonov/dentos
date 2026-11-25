@@ -11,12 +11,14 @@ from .models import (
 class PatientMediaSerializer(TenantModelSerializer):
     file_url = serializers.SerializerMethodField()
     patient_name = serializers.CharField(source='patient.full_name', read_only=True)
+    patient_phone = serializers.CharField(source='patient.phone', read_only=True)
+    clinic_name = serializers.CharField(source='clinic.name', read_only=True)
 
     class Meta:
         model = PatientMedia
-        fields = ['id', 'clinic', 'patient', 'patient_name', 'kind', 'file', 'file_url',
-                  'file_name', 'file_size', 'file_type', 'meta', 'uploaded_at']
-        read_only_fields = ['uploaded_at', 'file_size', 'file_type', 'file_name']
+        fields = ['id', 'clinic', 'clinic_name', 'patient', 'patient_name', 'patient_phone', 'kind', 'file', 'file_url',
+                  'file_name', 'file_size', 'file_type', 'meta', 'uploaded_at', 'is_deleted', 'deleted_at', 'deleted_by']
+        read_only_fields = ['uploaded_at', 'file_size', 'file_type', 'file_name', 'deleted_at', 'deleted_by']
 
     def get_file_url(self, obj):
         if not obj.file:

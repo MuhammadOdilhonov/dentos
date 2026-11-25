@@ -1,10 +1,10 @@
 'use client';
 
-import React, { useState, useEffect, useMemo, useRef, Suspense } from 'react';
+import React, { useState, useEffect, useMemo, useRef, useDeferredValue, Suspense } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { clinicApi } from '../../lib/api';
 import { Patient, Appointment } from '../../lib/types';
-import { matchesPatientFlexible } from '../../lib/patientSearch';
+import { buildPatientMatcher } from '../../lib/patientSearch';
 import NewPatientModal from '../../components/NewPatientModal';
 import dynamic from 'next/dynamic';
 // Og'ir komponent (Three.js, DICOM, STL) — faqat kerak bo'lganda yuklanadi (tez ochilish uchun).
@@ -237,8 +237,13 @@ function PatientsContent() {
     };
   }, [patients]);
 
+  // Deferred search keeps typing responsive on large patient lists (filtering runs at low priority)
+  const deferredSearch = useDeferredValue(search);
+
   // Filtered list based on search, category, status and source
   const filteredList = useMemo(() => {
+    // Build the search matcher ONCE per query (not once per patient) — big speed win on long lists
+    const matcher = deferredSearch.trim() ? buildPatientMatcher(deferredSearch) : null;
     return patientStats.filter(({ patient: p, hasDebt, staleApt, isIncomplete, isGood }) => {
       if (sourceFilter === 'dentos' && p.source === 'excel') return false;
       if (sourceFilter === 'excel' && p.source !== 'excel') return false;
@@ -250,12 +255,12 @@ function PatientsContent() {
       if (statusFilter === 'incomplete_profile' && !isIncomplete) return false;
       if (statusFilter === 'good' && !isGood) return false;
 
-      if (search.trim()) {
-        return matchesPatientFlexible(p, search);
+      if (matcher) {
+        return matcher(p);
       }
       return true;
     });
-  }, [patientStats, sourceFilter, categoryFilter, statusFilter, search]);
+  }, [patientStats, sourceFilter, categoryFilter, statusFilter, deferredSearch]);
 
   // Infinite Scroll IntersectionObserver
   useEffect(() => {

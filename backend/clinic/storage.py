@@ -94,3 +94,74 @@ def media_remote_url(media):
     if backend == 'cloupard':
         return PrivateCloupardStorage().url(media.file.name)
     return None  # local → proksi
+
+
+def delete_media_file(media):
+    """PatientMedia faylini u saqlangan backend'dan (Cloupard S3, B2 yoki lokal disk) butunlay o'chiradi.
+
+    Cloupard/S3 da versiyalash (versioning) yoqilgan bo'lsa ham:
+    Oddiy delete_object faqat Delete Marker qo'yadi va MB bo'shamaydi.
+    Shuning uchun barcha versiyalar va delete-markerlar topilib butunlay o'chiriladi.
+    """
+    if not media:
+        return
+    file_obj = getattr(media, 'file', None)
+    if not file_obj or not getattr(file_obj, 'name', None):
+        return
+
+    file_name = file_obj.name
+    backend = (getattr(media, 'meta', None) or {}).get('storage_backend') or getattr(settings, 'MEDIA_STORAGE_LEGACY', 'local')
+    current = getattr(settings, 'MEDIA_STORAGE', 'local')
+
+    import logging
+    logger = logging.getLogger(__name__)
+
+    # 1. Cloupard S3
+    if backend == 'cloupard' or (backend == current and current == 'cloupard'):
+        try:
+            storage = PrivateCloupardStorage()
+            s3_client = storage.connection.meta.client
+            bucket_name = storage.bucket_name
+            try:
+                paginator = s3_client.get_paginator('list_object_versions')
+                objects_to_delete = []
+                for page in paginator.paginate(Bucket=bucket_name, Prefix=file_name):
+                    for v in page.get('Versions', []):
+                        if v['Key'] == file_name:
+                            objects_to_delete.append({'Key': file_name, 'VersionId': v['VersionId']})
+                    for m in page.get('DeleteMarkers', []):
+                        if m['Key'] == file_name:
+                            objects_to_delete.append({'Key': file_name, 'VersionId': m['VersionId']})
+
+                if objects_to_delete:
+                    for i in range(0, len(objects_to_delete), 1000):
+                        chunk = objects_to_delete[i:i + 1000]
+                        s3_client.delete_objects(Bucket=bucket_name, Delete={'Objects': chunk})
+                else:
+                    storage.delete(file_name)
+            except Exception as e:
+                logger.warning('Cloupard versioned delete failed: %s, fallback to storage.delete', e)
+                storage.delete(file_name)
+            return
+        except Exception as exc:
+            logger.warning('Cloupard media file delete failed for %s: %s', file_name, exc)
+            return
+
+    # 2. Backblaze B2 S3
+    if backend == 'b2' or (backend == current and current == 'b2'):
+        try:
+            PrivateB2Storage().delete(file_name)
+            return
+        except Exception as exc:
+            logger.warning('B2 media file delete failed for %s: %s', file_name, exc)
+            return
+
+    # 3. Lokal disk (MEDIA_ROOT)
+    try:
+        from django.core.files.storage import FileSystemStorage
+        fs = FileSystemStorage()
+        if fs.exists(file_name):
+            fs.delete(file_name)
+    except Exception as exc:
+        logger.warning('Local media file delete failed for %s: %s', file_name, exc)
+

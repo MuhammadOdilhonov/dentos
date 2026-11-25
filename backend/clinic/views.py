@@ -461,9 +461,13 @@ class ServiceCategoryViewSet(TenantViewSet):
     def get_queryset(self):
         qs = super().get_queryset()
         clinic_id = get_clinic_id(self.request)
+        u = getattr(self.request, 'crm_principal', None)
+        is_super = self.request.user.is_superuser or (u and u.is_superuser)
         if clinic_id:
             qs = qs.filter(clinic_id=clinic_id)
-        elif not self.request.user.is_superuser:
+        elif u and u.clinic_id and not is_super:
+            qs = qs.filter(clinic_id=u.clinic_id)
+        elif not is_super:
             return qs.none()
         branch = self.request.query_params.get('branch')
         if branch and branch != 'all':
@@ -501,9 +505,13 @@ class ServiceCatalogItemViewSet(TenantViewSet):
     def get_queryset(self):
         qs = super().get_queryset()
         clinic_id = get_clinic_id(self.request)
+        u = getattr(self.request, 'crm_principal', None)
+        is_super = self.request.user.is_superuser or (u and u.is_superuser)
         if clinic_id:
             qs = qs.filter(clinic_id=clinic_id)
-        elif not self.request.user.is_superuser:
+        elif u and u.clinic_id and not is_super:
+            qs = qs.filter(clinic_id=u.clinic_id)
+        elif not is_super:
             return qs.none()
         category = self.request.query_params.get('category')
         if category:
@@ -602,9 +610,13 @@ class DoctorNaryadRateViewSet(TenantViewSet):
     def get_queryset(self):
         qs = super().get_queryset()
         clinic_id = get_clinic_id(self.request)
+        u = getattr(self.request, 'crm_principal', None)
+        is_super = self.request.user.is_superuser or (u and u.is_superuser)
         if clinic_id:
             qs = qs.filter(clinic_id=clinic_id)
-        elif not self.request.user.is_superuser:
+        elif u and u.clinic_id and not is_super:
+            qs = qs.filter(clinic_id=u.clinic_id)
+        elif not is_super:
             return qs.none()
         doctor_id = self.request.query_params.get('doctor')
         if doctor_id:
@@ -646,9 +658,13 @@ class PatientViewSet(TenantViewSet):
     def get_queryset(self):
         qs = super().get_queryset()
         clinic_id = get_clinic_id(self.request)
+        u = getattr(self.request, 'crm_principal', None)
+        is_super = self.request.user.is_superuser or (u and u.is_superuser)
         if clinic_id:
             qs = qs.filter(clinic_id=clinic_id)
-        elif not self.request.user.is_superuser:
+        elif u and u.clinic_id and not is_super:
+            qs = qs.filter(clinic_id=u.clinic_id)
+        elif not is_super:
             return qs.none()
         query = self.request.query_params.get('search', None)
         if query and query.strip():
@@ -797,9 +813,13 @@ class AppointmentViewSet(TenantViewSet):
     def get_queryset(self):
         qs = super().get_queryset()
         clinic_id = get_clinic_id(self.request)
+        u = getattr(self.request, 'crm_principal', None)
+        is_super = self.request.user.is_superuser or (u and u.is_superuser)
         if clinic_id:
             qs = qs.filter(clinic_id=clinic_id)
-        elif not self.request.user.is_superuser:
+        elif u and u.clinic_id and not is_super:
+            qs = qs.filter(clinic_id=u.clinic_id)
+        elif not is_super:
             return qs.none()
         date_str = self.request.query_params.get('date', None)
         doctor_id = self.request.query_params.get('doctor', None)
@@ -910,9 +930,13 @@ class FinancialTransactionViewSet(TenantViewSet):
     def get_queryset(self):
         qs = super().get_queryset()
         clinic_id = get_clinic_id(self.request)
+        u = getattr(self.request, 'crm_principal', None)
+        is_super = self.request.user.is_superuser or (u and u.is_superuser)
         if clinic_id:
             qs = qs.filter(clinic_id=clinic_id)
-        elif not self.request.user.is_superuser:
+        elif u and u.clinic_id and not is_super:
+            qs = qs.filter(clinic_id=u.clinic_id)
+        elif not is_super:
             return qs.none()
         type_param = self.request.query_params.get('type')
         if type_param:
@@ -950,9 +974,13 @@ class ClinicTaskViewSet(TenantViewSet):
     def get_queryset(self):
         qs = super().get_queryset()
         clinic_id = get_clinic_id(self.request)
+        u = getattr(self.request, 'crm_principal', None)
+        is_super = self.request.user.is_superuser or (u and u.is_superuser)
         if clinic_id:
             qs = qs.filter(clinic_id=clinic_id)
-        elif not self.request.user.is_superuser:
+        elif u and u.clinic_id and not is_super:
+            qs = qs.filter(clinic_id=u.clinic_id)
+        elif not is_super:
             return qs.none()
         branch_id = self.request.query_params.get('branch')
         if branch_id:
@@ -987,9 +1015,13 @@ class WarehouseItemViewSet(TenantViewSet):
     def get_queryset(self):
         qs = super().get_queryset()
         clinic_id = get_clinic_id(self.request)
+        u = getattr(self.request, 'crm_principal', None)
+        is_super = self.request.user.is_superuser or (u and u.is_superuser)
         if clinic_id:
             qs = qs.filter(clinic_id=clinic_id)
-        elif not self.request.user.is_superuser:
+        elif u and u.clinic_id and not is_super:
+            qs = qs.filter(clinic_id=u.clinic_id)
+        elif not is_super:
             return qs.none()
         branch = self.request.query_params.get('branch')
         if branch:
@@ -1347,12 +1379,10 @@ class ClinicTenantViewSet(TenantViewSet):
             # 1. Barcha PatientMedia fayllarini disk va Cloupard'dan tozalash
             media_files = PatientMedia.objects.filter(clinic_id=clinic_id)
             for m in media_files:
-                if m.file:
-                    try:
-                        m.file.delete(save=False)
-                    except Exception as e:
-                        logger.warning(f"Clinic delete: media file removal failed: {e}")
-            media_files.delete()
+                try:
+                    m.delete()
+                except Exception as e:
+                    logger.warning(f"Clinic delete: media file removal failed: {e}")
 
             # 2. Xodimlarning django auth User akkauntlarini o'chirish (agar mavjud bo'lsa)
             from django.contrib.auth.models import User as DjangoAuthUser
@@ -1707,9 +1737,13 @@ class PatientMediaViewSet(TenantViewSet):
     def get_queryset(self):
         qs = super().get_queryset()
         clinic_id = get_clinic_id(self.request)
+        u = getattr(self.request, 'crm_principal', None)
+        is_super = self.request.user.is_superuser or (u and u.is_superuser)
         if clinic_id:
             qs = qs.filter(clinic_id=clinic_id)
-        elif not self.request.user.is_superuser:
+        elif u and u.clinic_id and not is_super:
+            qs = qs.filter(clinic_id=u.clinic_id)
+        elif not is_super:
             return qs.none()
         patient_id = self.request.query_params.get('patient')
         if patient_id:
@@ -1717,6 +1751,15 @@ class PatientMediaViewSet(TenantViewSet):
         kind = self.request.query_params.get('kind')
         if kind:
             qs = qs.filter(kind=kind)
+
+        # Soft-delete filtri
+        trashed = self.request.query_params.get('trashed')
+        if trashed == '1':
+            qs = qs.filter(is_deleted=True)
+        elif trashed == 'all':
+            pass
+        else:
+            qs = qs.filter(is_deleted=False)
         return qs
 
     def create(self, request, *args, **kwargs):
@@ -1831,8 +1874,284 @@ class PatientMediaViewSet(TenantViewSet):
         return Response({'detail': 'Faylni o‘zgartirish uchun yangi fayl yuklang.'}, status=405)
 
     def perform_destroy(self, instance):
-        # Do not silently delete retained B2 object versions. Orphan cleanup is a separate audited task.
-        instance.delete()
+        # Agar fayl allaqachon korzinada bo'lsa va superadmin/direktor o'chirayotgan bo'lsa -> butunlay o'chirish
+        u = getattr(self.request, 'crm_principal', None)
+        is_super = self.request.user.is_superuser or (u and u.role in ('superadmin', 'director'))
+        if instance.is_deleted and is_super:
+            instance.delete()
+            return
+
+        # Soft-delete: oddiy foydalanuvchi yoki klinika xodimi o'chirganda Korzinaga o'tadi
+        from django.utils import timezone
+        from .models import PlatformUser
+        instance.is_deleted = True
+        instance.deleted_at = timezone.now()
+        account = getattr(u, 'account', None) if u else None
+        role = getattr(u, 'role', '') or (getattr(account, 'role', '') if account else '')
+        name = (getattr(account, 'full_name', '') or getattr(account, 'username', '') if account else '') or getattr(self.request.user, 'username', '')
+        role_label = PlatformUser.ROLE_LABELS.get(role, 'Klinika xodimi' if not role else role.capitalize())
+        if name:
+            instance.deleted_by = f"{role_label} ({name})"
+        else:
+            instance.deleted_by = role_label
+        instance.save(update_fields=['is_deleted', 'deleted_at', 'deleted_by'])
+
+    @action(detail=True, methods=['post'])
+    def restore(self, request, pk=None):
+        """Chiqindilar qutisidagi faylni bemor kartasiga qayta tiklash (Vastanavit)."""
+        from django.shortcuts import get_object_or_404
+        clinic_id = get_clinic_id(request)
+        qs = PatientMedia.objects.all()
+        if clinic_id and not request.user.is_superuser:
+            qs = qs.filter(clinic_id=clinic_id)
+        media = get_object_or_404(qs, pk=pk)
+        media.is_deleted = False
+        media.deleted_at = None
+        media.deleted_by = ''
+        media.save(update_fields=['is_deleted', 'deleted_at', 'deleted_by'])
+        return Response({'ok': True, 'restored': media.id})
+
+    @action(detail=True, methods=['delete', 'post'], url_path='permanent')
+    def permanent(self, request, pk=None):
+        """SuperAdmin yoki Direktor tomonidan faylni Cloupard S3'dan va bazadan BUTUNLAY o'chirish."""
+        from django.shortcuts import get_object_or_404
+        u = getattr(request, 'crm_principal', None)
+        is_allowed = request.user.is_superuser or (u and u.role in ('superadmin', 'director'))
+        if not is_allowed:
+            return Response({'detail': 'Faqat SuperAdmin yoki Direktor Cloupard xotirasidan butunlay o‘chira oladi.'}, status=403)
+
+        clinic_id = get_clinic_id(request)
+        qs = PatientMedia.objects.all()
+        if clinic_id and not request.user.is_superuser:
+            qs = qs.filter(clinic_id=clinic_id)
+        media = get_object_or_404(qs, pk=pk)
+        media_id = media.id
+        media.delete()
+        return Response({'ok': True, 'deleted': media_id})
+
+    @action(detail=False, methods=['post'], url_path='purge-trashed')
+    def purge_trashed(self, request):
+        """Chiqindilar qutisidagi barcha fayllarni Cloupard S3'dan BUTUNLAY tozalash."""
+        u = getattr(request, 'crm_principal', None)
+        is_allowed = request.user.is_superuser or (u and u.role in ('superadmin', 'director'))
+        if not is_allowed:
+            return Response({'detail': 'Faqat SuperAdmin yoki Direktor tozalay oladi.'}, status=403)
+
+        clinic_id = get_clinic_id(request) or request.data.get('clinic')
+        qs = PatientMedia.objects.filter(is_deleted=True)
+        if clinic_id:
+            qs = qs.filter(clinic_id=clinic_id)
+        elif not request.user.is_superuser:
+            return Response({'detail': 'Klinika ko‘rsatilmadi.'}, status=400)
+
+        deleted_count = 0
+        freed_bytes = 0
+        for m in qs:
+            freed_bytes += m.file_size or 0
+            m.delete()
+            deleted_count += 1
+
+        return Response({'ok': True, 'deleted_count': deleted_count, 'freed_mb': round(freed_bytes / (1024 ** 2), 2)})
+
+    @action(detail=False, methods=['get'], url_path='orphans')
+    def orphans(self, request):
+        """Cloupard S3'da saqlanayotgan, lekin bazada yozuvi bo'lmagan yetim (orphan) fayllar."""
+        if not request.user.is_superuser:
+            u = getattr(request, 'crm_principal', None)
+            if not u or u.role != 'superadmin':
+                return Response({'detail': 'Faqat SuperAdmin ko‘ra oladi.'}, status=403)
+
+        from django.conf import settings
+        from .storage import PrivateCloupardStorage
+        if not (settings.CLOUPARD_ENDPOINT and settings.CLOUPARD_ACCESS_KEY and settings.CLOUPARD_SECRET_KEY):
+            return Response({'ok': True, 'orphans': [], 'configured': False, 'message': 'Cloupard sozlanmagan.'})
+
+        try:
+            storage = PrivateCloupardStorage()
+            s3_client = storage.connection.meta.client
+            bucket_name = storage.bucket_name
+
+            active_keys = set(PatientMedia.objects.exclude(file='').exclude(file__isnull=True).values_list('file', flat=True))
+
+            orphans_list = []
+            total_orphan_bytes = 0
+
+            paginator = s3_client.get_paginator('list_object_versions')
+            try:
+                for page in paginator.paginate(Bucket=bucket_name, Prefix='patient_media/'):
+                    for v in page.get('Versions', []):
+                        key = v['Key']
+                        vid = v.get('VersionId')
+                        size = v.get('Size', 0)
+                        is_latest = v.get('IsLatest', False)
+
+                        if key not in active_keys:
+                            total_orphan_bytes += size
+                            orphans_list.append({
+                                'key': key,
+                                'version_id': vid,
+                                'size': size,
+                                'size_mb': round(size / (1024 * 1024), 2),
+                                'last_modified': v.get('LastModified').isoformat() if v.get('LastModified') else '',
+                                'reason': 'Bazada yo‘q (o‘chirilgan)',
+                                'url': storage.url(key) if is_latest else None,
+                            })
+                        elif not is_latest:
+                            total_orphan_bytes += size
+                            orphans_list.append({
+                                'key': key,
+                                'version_id': vid,
+                                'size': size,
+                                'size_mb': round(size / (1024 * 1024), 2),
+                                'last_modified': v.get('LastModified').isoformat() if v.get('LastModified') else '',
+                                'reason': 'Eski versiya qoldig‘i',
+                                'url': None,
+                            })
+                    for m in page.get('DeleteMarkers', []):
+                        key = m['Key']
+                        vid = m.get('VersionId')
+                        orphans_list.append({
+                            'key': key,
+                            'version_id': vid,
+                            'size': 0,
+                            'size_mb': 0,
+                            'last_modified': m.get('LastModified').isoformat() if m.get('LastModified') else '',
+                            'reason': 'Delete-marker',
+                            'url': None,
+                        })
+            except Exception:
+                paginator_v2 = s3_client.get_paginator('list_objects_v2')
+                for page in paginator_v2.paginate(Bucket=bucket_name, Prefix='patient_media/'):
+                    for obj in page.get('Contents', []):
+                        key = obj['Key']
+                        size = obj.get('Size', 0)
+                        if key not in active_keys:
+                            total_orphan_bytes += size
+                            orphans_list.append({
+                                'key': key,
+                                'version_id': None,
+                                'size': size,
+                                'size_mb': round(size / (1024 * 1024), 2),
+                                'last_modified': obj.get('LastModified').isoformat() if obj.get('LastModified') else '',
+                                'reason': 'Bazada yo‘q',
+                                'url': storage.url(key),
+                            })
+
+            return Response({
+                'ok': True,
+                'configured': True,
+                'orphans': orphans_list[:200],
+                'total_count': len(orphans_list),
+                'total_bytes': total_orphan_bytes,
+                'total_mb': round(total_orphan_bytes / (1024 * 1024), 2),
+            })
+        except Exception as exc:
+            return Response({'ok': False, 'error': str(exc)}, status=500)
+
+    @action(detail=False, methods=['post'], url_path='purge-orphans')
+    def purge_orphans(self, request):
+        """Cloupard S3'dagi yetim fayllarni butunlay tozalash."""
+        if not request.user.is_superuser:
+            u = getattr(request, 'crm_principal', None)
+            if not u or u.role != 'superadmin':
+                return Response({'detail': 'Faqat SuperAdmin tozalay oladi.'}, status=403)
+
+        from django.conf import settings
+        from .storage import PrivateCloupardStorage
+        if not (settings.CLOUPARD_ENDPOINT and settings.CLOUPARD_ACCESS_KEY and settings.CLOUPARD_SECRET_KEY):
+            return Response({'detail': 'Cloupard sozlanmagan.'}, status=400)
+
+        target_keys = request.data.get('keys')
+
+        try:
+            storage = PrivateCloupardStorage()
+            s3_client = storage.connection.meta.client
+            bucket_name = storage.bucket_name
+            active_keys = set(PatientMedia.objects.exclude(file='').exclude(file__isnull=True).values_list('file', flat=True))
+
+            to_delete = []
+            paginator = s3_client.get_paginator('list_object_versions')
+            try:
+                for page in paginator.paginate(Bucket=bucket_name, Prefix='patient_media/'):
+                    for v in page.get('Versions', []):
+                        key = v['Key']
+                        vid = v.get('VersionId')
+                        is_latest = v.get('IsLatest', False)
+                        if target_keys and key not in target_keys:
+                            continue
+                        if key not in active_keys or not is_latest:
+                            item = {'Key': key}
+                            if vid:
+                                item['VersionId'] = vid
+                            to_delete.append(item)
+                    for m in page.get('DeleteMarkers', []):
+                        key = m['Key']
+                        vid = m.get('VersionId')
+                        if target_keys and key not in target_keys:
+                            continue
+                        item = {'Key': key}
+                        if vid:
+                            item['VersionId'] = vid
+                        to_delete.append(item)
+            except Exception:
+                paginator_v2 = s3_client.get_paginator('list_objects_v2')
+                for page in paginator_v2.paginate(Bucket=bucket_name, Prefix='patient_media/'):
+                    for obj in page.get('Contents', []):
+                        key = obj['Key']
+                        if target_keys and key not in target_keys:
+                            continue
+                        if key not in active_keys:
+                            to_delete.append({'Key': key})
+
+            deleted_count = 0
+            for i in range(0, len(to_delete), 1000):
+                chunk = to_delete[i:i + 1000]
+                res = s3_client.delete_objects(Bucket=bucket_name, Delete={'Objects': chunk})
+                deleted_count += len(res.get('Deleted', []))
+
+            return Response({'ok': True, 'purged_count': deleted_count})
+        except Exception as exc:
+            return Response({'ok': False, 'error': str(exc)}, status=500)
+
+
+def _cleanup_unreferenced_photos(patient_id, clinic_id):
+    """PhotoProtocol slaydlaridan olib tashlangan yoki prezentatsiyasi o'chirilgan
+    fotosuratlarni Chiqindilar qutisiga (soft-delete) o'tkazadi."""
+    try:
+        from django.utils import timezone
+        import json, re
+        docs = PhotoProtocol.objects.filter(patient_id=patient_id, clinic_id=clinic_id).values_list('doc', flat=True)
+        referenced_ids = set()
+        pattern = re.compile(r'/api/patient-media/(\d+)/download/')
+        for d in docs:
+            if not d:
+                continue
+            text = json.dumps(d)
+            for match in pattern.finditer(text):
+                try:
+                    referenced_ids.add(int(match.group(1)))
+                except (ValueError, TypeError):
+                    pass
+
+        unreferenced_qs = PatientMedia.objects.filter(
+            patient_id=patient_id,
+            clinic_id=clinic_id,
+            kind='foto',
+            is_deleted=False
+        )
+        if referenced_ids:
+            unreferenced_qs = unreferenced_qs.exclude(id__in=referenced_ids)
+
+        now = timezone.now()
+        for m in unreferenced_qs:
+            m.is_deleted = True
+            m.deleted_at = now
+            m.deleted_by = 'Foto-protokol'
+            m.save(update_fields=['is_deleted', 'deleted_at', 'deleted_by'])
+    except Exception as exc:
+        import logging
+        logging.getLogger(__name__).warning('_cleanup_unreferenced_photos failed: %s', exc)
+
 
 
 @api_view(['GET', 'POST', 'DELETE'])
@@ -1887,6 +2206,7 @@ def photo_protocol(request):
     if request.method == 'DELETE':
         slot = _slot_num(request.data.get('slot') or request.query_params.get('slot'))
         PhotoProtocol.objects.filter(patient_id=patient_id, clinic_id=clinic_id, slot=slot).delete()
+        _cleanup_unreferenced_photos(patient_id, clinic_id)
         return Response({'ok': True, 'deleted': slot})
 
     # POST — slotni saqlash
@@ -1903,6 +2223,7 @@ def photo_protocol(request):
     pp, _created = PhotoProtocol.objects.update_or_create(
         patient_id=patient_id, slot=slot, defaults=defaults,
     )
+    _cleanup_unreferenced_photos(patient_id, clinic_id)
     return Response({'ok': True, 'exists': True, 'doc': pp.doc or [], 'title': pp.title or '', 'slot': slot})
 
 
@@ -2698,12 +3019,10 @@ def _delete_patients_and_media(clinic_id, ids=None, delete_all=False):
         # 1. Barcha PatientMedia fayllarini disk va Cloupard'dan tozalash
         media_qs = PatientMedia.objects.filter(clinic_id=clinic_id, patient_id__in=patient_ids)
         for m in media_qs:
-            if m.file:
-                try:
-                    m.file.delete(save=False)
-                except Exception as e:
-                    logger.warning(f"Patient media delete error: {e}")
-        media_qs.delete()
+            try:
+                m.delete()
+            except Exception as e:
+                logger.warning(f"Patient media delete error: {e}")
 
         # 2. Bemorlarga tegishli to'lov tranzaksiyalari
         FinancialTransaction.objects.filter(clinic_id=clinic_id, patient_id__in=patient_ids).delete()

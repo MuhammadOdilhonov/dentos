@@ -4,6 +4,7 @@ from decimal import Decimal
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import TestCase
 from rest_framework.test import APIClient
+from django.contrib.auth.hashers import make_password
 from clinic.models import (
     ClinicTenant, Patient, PatientMedia, Employee, PlatformUser, Branch, FinancialTransaction
 )
@@ -29,11 +30,12 @@ class StorageAccountingAndQuotaTests(TestCase):
             is_active=True
         )
         self.client = APIClient(enforce_csrf=False)
-        token = signing.dumps(
-            {'id': self.user.pk, 'kind': 'platform', 'password': fingerprint(self.user)},
-            salt=COOKIE
+        self.client.post(
+            '/api/auth/login/',
+            {'username': self.user.username, 'password': 'test-password-123'},
+            format='json',
+            HTTP_X_DENTOS_REQUEST='1'
         )
-        self.client.cookies[COOKIE] = token
 
         self.patient = Patient.objects.create(
             clinic=self.clinic,
@@ -182,3 +184,90 @@ class StorageAccountingAndQuotaTests(TestCase):
         self.assertEqual(r2.status_code, 200)
         self.assertEqual(r2.data["cloud"]["quota_gb"], 100.0)
         self.assertEqual(r2.data["server"]["quota_gb"], 5.0)
+
+    def test_media_file_deletion_hook(self):
+        from unittest.mock import patch
+        fake_content = b"fake-scan-content"
+        media = PatientMedia.objects.create(
+            clinic=self.clinic,
+            patient=self.patient,
+            kind="skan",
+            file=SimpleUploadedFile("teeth_scan.stl", fake_content),
+            file_name="teeth_scan.stl",
+            file_size=len(fake_content),
+            file_type="application/octet-stream"
+        )
+        media_id = media.id
+        self.assertTrue(PatientMedia.objects.filter(id=media_id).exists())
+
+        with patch('clinic.storage.delete_media_file') as mock_del:
+            media.delete()
+            self.assertFalse(PatientMedia.objects.filter(id=media_id).exists())
+            self.assertTrue(mock_del.called)
+
+    def test_photo_protocol_unreferenced_cleanup(self):
+        from clinic.views import _cleanup_unreferenced_photos
+        from clinic.models import PhotoProtocol
+        
+        # Create 2 photos for patient
+        p1 = PatientMedia.objects.create(
+            clinic=self.clinic, patient=self.patient, kind="foto",
+            file_name="p1.jpg", file_size=100
+        )
+        p2 = PatientMedia.objects.create(
+            clinic=self.clinic, patient=self.patient, kind="foto",
+            file_name="p2.jpg", file_size=200
+        )
+
+        # Presentation doc only references p1
+        PhotoProtocol.objects.create(
+            clinic=self.clinic, patient=self.patient, slot=1,
+            doc=[{'elements': [{'type': 'image', 'src': f'/api/patient-media/{p1.id}/download/'}]}]
+        )
+
+        # Run cleanup
+        _cleanup_unreferenced_photos(self.patient.id, self.clinic.id)
+
+        # p1 should still exist and be active because it is in slot 1
+        p1.refresh_from_db()
+        self.assertFalse(p1.is_deleted)
+        # p2 should have been soft-deleted (trashed) because it was removed from presentation
+        p2.refresh_from_db()
+        self.assertTrue(p2.is_deleted)
+        self.assertEqual(p2.deleted_by, 'Foto-protokol')
+
+    def test_soft_delete_restore_and_permanent_delete(self):
+        fake_content = b"fake-xray-content"
+        media = PatientMedia.objects.create(
+            clinic=self.clinic,
+            patient=self.patient,
+            kind="rentgen",
+            file=SimpleUploadedFile("xray.dcm", fake_content),
+            file_name="xray.dcm",
+            file_size=len(fake_content),
+            file_type="application/dicom"
+        )
+        self.assertFalse(media.is_deleted)
+
+        # 1. Soft delete
+        media.is_deleted = True
+        media.deleted_by = 'TestDirector'
+        media.save()
+        media.refresh_from_db()
+        self.assertTrue(media.is_deleted)
+
+        # 2. Restore
+        media.is_deleted = False
+        media.deleted_by = ''
+        media.save()
+        media.refresh_from_db()
+        self.assertFalse(media.is_deleted)
+
+        # 3. Permanent delete
+        from unittest.mock import patch
+        with patch('clinic.storage.delete_media_file') as mock_del:
+            media.delete()
+            self.assertFalse(PatientMedia.objects.filter(id=media.id).exists())
+            self.assertTrue(mock_del.called)
+
+

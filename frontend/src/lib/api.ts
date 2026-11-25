@@ -1,4 +1,4 @@
-import { matchesPatientFlexible } from './patientSearch';
+import { buildPatientMatcher } from './patientSearch';
 import { apiFetch, ApiError, reportApiError } from './http';
 import { hydratePatientRecords, readPatientRecord, savePatientRecord, primeLocalPatientRecord } from './patientRecords';
 import {
@@ -1505,6 +1505,77 @@ export const clinicApi = {
     } catch (error) { if (error instanceof ApiError && !isDemoClinic()) throw error; return false; }
   },
 
+  async listAllMedia(params?: { clinic?: number; kind?: string; trashed?: '0' | '1' | 'all'; patient?: number }): Promise<any[]> {
+    try {
+      const q = new URLSearchParams();
+      if (params?.clinic) q.append('clinic', String(params.clinic));
+      if (params?.kind) q.append('kind', params.kind);
+      if (params?.trashed) q.append('trashed', params.trashed);
+      if (params?.patient) q.append('patient', String(params.patient));
+      const res = await apiFetch(`${API_BASE}/patient-media/?${q.toString()}`, { next: { revalidate: 0 } });
+      if (!res.ok) return [];
+      return await res.json();
+    } catch {
+      return [];
+    }
+  },
+
+  async restorePatientMedia(mediaId: number): Promise<boolean> {
+    try {
+      const res = await apiFetch(`${API_BASE}/patient-media/${mediaId}/restore/`, { method: 'POST' });
+      return res.ok;
+    } catch {
+      return false;
+    }
+  },
+
+  async permanentlyDeletePatientMedia(mediaId: number): Promise<boolean> {
+    try {
+      const res = await apiFetch(`${API_BASE}/patient-media/${mediaId}/permanent/`, { method: 'POST' });
+      return res.ok;
+    } catch {
+      return false;
+    }
+  },
+
+  async purgeTrashedMedia(clinicId?: number): Promise<{ ok: boolean; deleted_count?: number; freed_mb?: number }> {
+    try {
+      const res = await apiFetch(`${API_BASE}/patient-media/purge-trashed/`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(clinicId ? { clinic: clinicId } : {}),
+      });
+      if (!res.ok) return { ok: false };
+      return await res.json();
+    } catch {
+      return { ok: false };
+    }
+  },
+
+  async listOrphanMedia(): Promise<{ ok: boolean; orphans: any[]; total_count: number; total_bytes: number; total_mb: number; configured?: boolean }> {
+    try {
+      const res = await apiFetch(`${API_BASE}/patient-media/orphans/`, { next: { revalidate: 0 } });
+      if (!res.ok) return { ok: false, orphans: [], total_count: 0, total_bytes: 0, total_mb: 0 };
+      return await res.json();
+    } catch {
+      return { ok: false, orphans: [], total_count: 0, total_bytes: 0, total_mb: 0 };
+    }
+  },
+
+  async purgeOrphanMedia(keys?: string[]): Promise<{ ok: boolean; purged_count?: number }> {
+    try {
+      const res = await apiFetch(`${API_BASE}/patient-media/purge-orphans/`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(keys ? { keys } : {}),
+      });
+      if (!res.ok) return { ok: false };
+      return await res.json();
+    } catch {
+      return { ok: false };
+    }
+  },
+
   // Klinika bo'yicha presence (yashil ptichka) + umumiy hisob (admin).
   async fetchMediaPresence(overrideClinicId?: number): Promise<{ map: Record<string, any>; totals: any } | null> {
     const cid = overrideClinicId !== undefined ? overrideClinicId : getActiveClinicId();
@@ -2846,9 +2917,10 @@ export const clinicApi = {
     if (!query) return { patients: [], appointments: [] };
     const cid = overrideClinicId !== undefined ? overrideClinicId : getActiveClinicId();
     const q = `${encodeURIComponent(query)}${cid ? `&clinic=${cid}` : ''}`;
+    const matcher = buildPatientMatcher(query);
     const fallback = (cid === 1) ? {
-      patients: mockPatients.filter(p => matchesPatientFlexible(p, query)),
-      appointments: mockAppointments.filter(a => matchesPatientFlexible(a, query))
+      patients: mockPatients.filter(matcher),
+      appointments: mockAppointments.filter(matcher)
     } : { patients: [], appointments: [] };
 
     return safeFetch(`${API_BASE}/search/?q=${q}`, fallback);

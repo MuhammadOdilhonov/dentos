@@ -65,79 +65,136 @@ export interface PatientSearchable {
   card_number?: string;
 }
 
-export function matchesPatientFlexible(patient: PatientSearchable, query: string): boolean {
-  if (!query || !query.trim()) return true;
+interface IndexedPatient {
+  rawName: string;
+  nameLat: string;
+  nameCyr: string;
+  words: string[];
+  wordsLat: string[];
+  wordsCyr: string[];
+  digitsPhone: string;
+  rawPhone: string;
+  idStr: string;
+  notesStr: string;
+}
 
-  const rawQuery = normalizeSearchStr(query);
-  const tokens = rawQuery.split(/\s+/).filter(Boolean);
-  if (tokens.length === 0) return true;
+const patientIndexCache = new WeakMap<PatientSearchable, IndexedPatient>();
+
+function getIndexedPatient(patient: PatientSearchable): IndexedPatient {
+  const cached = patientIndexCache.get(patient);
+  if (cached) return cached;
 
   const rawName = normalizeSearchStr(patient.full_name || patient.patient_name || patient.name || '');
   const nameLat = cyrToLat(rawName);
   const nameCyr = latToCyr(rawName);
+  const indexed: IndexedPatient = {
+    rawName,
+    nameLat,
+    nameCyr,
+    words: rawName.split(/\s+/).filter(Boolean),
+    wordsLat: nameLat.split(/\s+/).filter(Boolean),
+    wordsCyr: nameCyr.split(/\s+/).filter(Boolean),
+    digitsPhone: (patient.phone || '').replace(/\D/g, ''),
+    rawPhone: normalizeSearchStr(patient.phone || ''),
+    idStr: String(patient.id || ''),
+    notesStr: normalizeSearchStr(
+      `${patient.notes || ''} ${patient.treatment_notes || ''} ${patient.medical_history || ''} ${patient.card_number || ''}`
+    )
+  };
+  patientIndexCache.set(patient, indexed);
+  return indexed;
+}
 
-  const rawPhone = (patient.phone || '').trim();
-  const digitsPhone = rawPhone.replace(/\D/g, '');
+// A single query token, pre-converted to Latin / Cyrillic / digits once per query
+// (instead of re-converting for every patient — this is what makes the search fast).
+interface QueryToken {
+  norm: string;
+  lat: string;
+  cyr: string;
+  digits: string;
+}
 
-  const idStr = String(patient.id || '');
-  const notesStr = normalizeSearchStr(
-    `${patient.notes || ''} ${patient.treatment_notes || ''} ${patient.medical_history || ''} ${patient.card_number || ''}`
-  );
+function buildQueryTokens(query: string): QueryToken[] {
+  const rawQuery = normalizeSearchStr(query);
+  return rawQuery
+    .split(/\s+/)
+    .filter(Boolean)
+    .map((tok) => ({
+      norm: tok,
+      lat: cyrToLat(tok),
+      cyr: latToCyr(tok),
+      digits: tok.replace(/\D/g, '')
+    }));
+}
 
-  const words = rawName.split(/\s+/).filter(Boolean);
-  const wordsLat = nameLat.split(/\s+/).filter(Boolean);
-  const wordsCyr = nameCyr.split(/\s+/).filter(Boolean);
+function tokenMatchesPatient(idx: IndexedPatient, t: QueryToken): boolean {
+  const { rawName, nameLat, nameCyr, words, wordsLat, wordsCyr, digitsPhone, rawPhone, idStr, notesStr } = idx;
 
+  // 1. Check against full_name variants
+  if (
+    rawName.includes(t.norm) ||
+    rawName.includes(t.lat) ||
+    rawName.includes(t.cyr) ||
+    nameLat.includes(t.norm) ||
+    nameLat.includes(t.lat) ||
+    nameCyr.includes(t.norm) ||
+    nameCyr.includes(t.cyr)
+  ) {
+    return true;
+  }
+
+  // 2. Check if any word starts with this token (initials / partials: "Odil M" -> "m" matches "muhammad")
+  const matchesWordStart = (arr: string[], s: string) => arr.some((w) => w.startsWith(s) || w.includes(s));
+
+  if (
+    matchesWordStart(words, t.norm) ||
+    matchesWordStart(wordsLat, t.lat) ||
+    matchesWordStart(wordsCyr, t.cyr)
+  ) {
+    return true;
+  }
+
+  // 3. Check against phone (digits only, and formatted/raw with + spaces)
+  if (t.digits && digitsPhone && digitsPhone.includes(t.digits)) {
+    return true;
+  }
+  if (rawPhone && rawPhone.includes(t.norm)) {
+    return true;
+  }
+
+  // 4. Check against ID
+  if (idStr && (idStr === t.norm || idStr.includes(t.norm))) {
+    return true;
+  }
+
+  // 5. Check against notes / medical history
+  if (notesStr && (notesStr.includes(t.norm) || notesStr.includes(t.lat) || notesStr.includes(t.cyr))) {
+    return true;
+  }
+
+  return false;
+}
+
+/**
+ * Build a reusable matcher for a query. Converts the query once, then each patient
+ * is tested against the pre-converted tokens. Use this when filtering a list so the
+ * query isn't re-parsed for every single patient.
+ */
+export function buildPatientMatcher(query: string): (patient: PatientSearchable) => boolean {
+  if (!query || !query.trim()) return () => true;
+  const tokens = buildQueryTokens(query);
+  if (tokens.length === 0) return () => true;
+  return (patient: PatientSearchable) => {
+    const idx = getIndexedPatient(patient);
+    return tokens.every((t) => tokenMatchesPatient(idx, t));
+  };
+}
+
+export function matchesPatientFlexible(patient: PatientSearchable, query: string): boolean {
+  if (!query || !query.trim()) return true;
+  const tokens = buildQueryTokens(query);
+  if (tokens.length === 0) return true;
+  const idx = getIndexedPatient(patient);
   // Every token in query must match something in the patient record
-  return tokens.every((tok) => {
-    const tokNorm = normalizeSearchStr(tok);
-    const tokLat = cyrToLat(tokNorm);
-    const tokCyr = latToCyr(tokNorm);
-    const tokDigits = tok.replace(/\D/g, '');
-
-    // 1. Check against full_name variants
-    if (
-      rawName.includes(tokNorm) ||
-      rawName.includes(tokLat) ||
-      rawName.includes(tokCyr) ||
-      nameLat.includes(tokNorm) ||
-      nameLat.includes(tokLat) ||
-      nameCyr.includes(tokNorm) ||
-      nameCyr.includes(tokCyr)
-    ) {
-      return true;
-    }
-
-    // 2. Check if any word starts with this token (initials / partials: "Odil M" -> "m" matches "muhammad")
-    const matchesWordStart = (arr: string[], t: string) =>
-      arr.some((w) => w.startsWith(t) || w.includes(t));
-
-    if (
-      matchesWordStart(words, tokNorm) ||
-      matchesWordStart(wordsLat, tokLat) ||
-      matchesWordStart(wordsCyr, tokCyr)
-    ) {
-      return true;
-    }
-
-    // 3. Check against phone
-    if (tokDigits && digitsPhone && digitsPhone.includes(tokDigits)) {
-      return true;
-    }
-    if (rawPhone.toLowerCase().includes(tokNorm)) {
-      return true;
-    }
-
-    // 4. Check against ID
-    if (idStr && (idStr === tokNorm || idStr.includes(tokNorm))) {
-      return true;
-    }
-
-    // 5. Check against notes / medical history
-    if (notesStr && (notesStr.includes(tokNorm) || notesStr.includes(tokLat) || notesStr.includes(tokCyr))) {
-      return true;
-    }
-
-    return false;
-  });
+  return tokens.every((t) => tokenMatchesPatient(idx, t));
 }

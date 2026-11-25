@@ -72,15 +72,18 @@ export default function AppointmentsCalendar() {
   const [blockDurationMinutes, setBlockDurationMinutes] = useState<number>(180);
   const [appointmentToUnblock, setAppointmentToUnblock] = useState<Appointment | null>(null);
 
-  const dateParam = currentDate.toISOString().split('T')[0];
+  const loadSeqRef = React.useRef(0);
+  const dateParam = `${currentDate.getFullYear()}-${String(currentDate.getMonth() + 1).padStart(2, '0')}-${String(currentDate.getDate()).padStart(2, '0')}`;
 
   const loadData = async () => {
+    const seq = ++loadSeqRef.current;
     // Load ALL appointments so the calendar can render day / 3-day / week / month views.
     const [empData, patData, aptData] = await Promise.all([
       clinicApi.getEmployees(),
       clinicApi.getPatients(),
       clinicApi.getAppointments()
     ]);
+    if (seq !== loadSeqRef.current) return;
     setEmployees(empData);
     setPatients(patData);
     setAppointments(aptData);
@@ -366,13 +369,44 @@ export default function AppointmentsCalendar() {
   };
 
   // Save new or updated appointment
-  const handleSaveNewAppointment = async (aptData: Partial<Appointment>) => {
+  const handleSaveNewAppointment = async (aptData: Partial<Appointment> & { _markOldAsNoShow?: boolean }) => {
     try {
+      // Invalidate any in-flight background polling loadData() so it cannot overwrite the newly saved appointment
+      loadSeqRef.current++;
       if (appointmentToEdit) {
-        const updated = await clinicApi.updateAppointment(appointmentToEdit.id, aptData);
-        setAppointments((prev) =>
-          prev.map((a) => (a.id === appointmentToEdit.id ? { ...a, ...aptData, ...(updated || {}) } : a))
-        );
+        if (aptData._markOldAsNoShow) {
+          const oldNote = appointmentToEdit.treatment_notes
+            ? `${appointmentToEdit.treatment_notes} • Kelmadi, ko'chirildi`
+            : 'Kelmadi, ko\'chirildi';
+          await clinicApi.updateAppointment(appointmentToEdit.id, {
+            status: 'no_show',
+            color_code: STATUS_CONFIG['no_show']?.color || '#EF4444',
+            treatment_notes: oldNote
+          });
+          const { _markOldAsNoShow, id: _oldId, ...newAptPayload } = aptData;
+          const branchVal = currentBranchId || (newAptPayload.branch ?? undefined);
+          const branchNameVal = currentBranch?.name || newAptPayload.branch_name || undefined;
+          const created = await clinicApi.createAppointment({
+            ...newAptPayload,
+            status: 'unconfirmed',
+            branch: branchVal,
+            branch_name: branchNameVal
+          });
+          setAppointments((prev) => [
+            created,
+            ...prev.map((a) =>
+              a.id === appointmentToEdit.id
+                ? { ...a, status: 'no_show' as AppointmentStatus, color_code: STATUS_CONFIG['no_show']?.color || '#EF4444', treatment_notes: oldNote }
+                : a
+            )
+          ]);
+        } else {
+          const { _markOldAsNoShow, ...cleanData } = aptData;
+          const updated = await clinicApi.updateAppointment(appointmentToEdit.id, cleanData);
+          setAppointments((prev) =>
+            prev.map((a) => (a.id === appointmentToEdit.id ? { ...a, ...cleanData, ...(updated || {}) } : a))
+          );
+        }
         setAppointmentToEdit(null);
       } else {
         const branchVal = currentBranchId || (aptData.branch ?? undefined);
@@ -385,6 +419,7 @@ export default function AppointmentsCalendar() {
         setAppointments((prev) => [created, ...prev]);
       }
       setIsNewAptModalOpen(false);
+      await loadData();
     } catch (err: any) {
       console.error('Error saving appointment:', err);
       alert(err?.message || 'Qabulni saqlashda xatolik yuz berdi');

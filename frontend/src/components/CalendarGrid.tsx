@@ -651,8 +651,8 @@ export default function CalendarGrid({
 
   return (
     <div className="flex flex-col h-full bg-white dark:bg-slate-900 rounded-2xl shadow-sm border border-slate-200 dark:border-slate-800 overflow-hidden select-none transition-colors">
-      {/* 2.1. Taqvim Boshqaruvi (Filtrlar paneli) — z-40 ensures popovers float above scrollable grid */}
-      <div className="p-3.5 border-b border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/90 flex flex-wrap items-center justify-between gap-3 transition-colors relative z-40">
+      {/* 2.1. Taqvim Boshqaruvi (Filtrlar paneli) — z-20 ensures popovers float above scrollable grid (z-10) while staying below Header (z-40) */}
+      <div className="p-3.5 border-b border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/90 flex flex-wrap items-center justify-between gap-3 transition-colors relative z-20">
         {/* Date Navigator */}
         <div className="flex items-center space-x-2">
           <div className="flex items-center bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl p-0.5 shadow-xs">
@@ -1235,6 +1235,10 @@ export default function CalendarGrid({
                     );
                   })}
 
+                  {/* "Kelmadi" (no_show) qabullar o'z kunida kalendarda KO'RINIB turadi (bemor kelmagani belgisi
+                      sifatida — bugun yozilgan bemor ertaga ko'chirilsa, bugungi kunda "Kelmadi" cardi qoladi).
+                      1 kun oldin ko'chirilgan qabul esa shunchaki yangi sanaga ko'chadi, eski sanada qolmaydi;
+                      o'chirilgan qabul butunlay o'chadi. */}
                   {col.appts.map((apt) => (
                     <AppointmentCard
                       key={apt.id}

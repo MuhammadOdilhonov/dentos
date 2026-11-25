@@ -118,6 +118,13 @@ export default function AppointmentCard({ appointment, onClick, style, doctorCol
     ? 'ring-1 ring-emerald-500/80 animate-pulse'
     : '';
 
+  // "Kelmadi" (no_show) va bekor qilingan qabullar — keladigan (faol) cardlarga nisbatan ancha
+  // OCHROQ/xira ko'rinadi, ko'zga tashlanmaydi. Hover qilinganda o'qish uchun to'liq oydinlashadi.
+  const isFaded = appointment.status === 'no_show' || appointment.status === 'cancelled';
+  const fadedClass = isFaded
+    ? 'opacity-45 saturate-[0.5] hover:opacity-100 hover:saturate-100'
+    : '';
+
   // 0. BLOCKED TIME CARD (Qabul bloklash)
   if (appointment.status === 'blocked') {
     return (
@@ -168,7 +175,7 @@ export default function AppointmentCard({ appointment, onClick, style, doctorCol
         onClick(e);
       }}
       style={style}
-      className={`absolute left-1 right-1 rounded-xl cursor-pointer transition-all hover:shadow-lg hover:z-20 flex overflow-hidden select-none z-10 bg-white dark:bg-[#1E293B] border border-slate-200/90 dark:border-slate-700/80 shadow-xs group ${borderRingClass} ${
+      className={`absolute left-1 right-1 rounded-xl cursor-pointer transition-all hover:shadow-lg hover:z-20 flex overflow-hidden select-none z-10 bg-white dark:bg-[#1E293B] border border-slate-200/90 dark:border-slate-700/80 shadow-xs group ${borderRingClass} ${fadedClass} ${
         isDoctorRole && isMyAppointment ? 'ring-2 ring-blue-500/70' : ''
       }`}
     >

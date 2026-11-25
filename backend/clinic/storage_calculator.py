@@ -53,23 +53,31 @@ def compute_clinic_storage(clinic_id):
     # 1. CLOUD STORAGE (Cloupard S3): Foto, Rentgen/KT, 3D Skan
     # ──────────────────────────────────────────────────────────────────────────
     media_qs = PatientMedia.objects.filter(clinic_id=clinic_id)
-    
+    active_qs = media_qs.filter(is_deleted=False)
+    trashed_qs = media_qs.filter(is_deleted=True)
+
     # Foto & video
-    foto_agg = media_qs.filter(kind='foto').aggregate(bytes=Sum('file_size'), count=Count('id'))
+    foto_agg = active_qs.filter(kind='foto').aggregate(bytes=Sum('file_size'), count=Count('id'))
     foto_bytes = foto_agg['bytes'] or 0
     foto_count = foto_agg['count'] or 0
 
     # Rentgen / KT
-    xray_agg = media_qs.filter(kind='rentgen').aggregate(bytes=Sum('file_size'), count=Count('id'))
+    xray_agg = active_qs.filter(kind='rentgen').aggregate(bytes=Sum('file_size'), count=Count('id'))
     xray_bytes = xray_agg['bytes'] or 0
     xray_count = xray_agg['count'] or 0
 
     # 3D Skan
-    scan_agg = media_qs.filter(kind='skan').aggregate(bytes=Sum('file_size'), count=Count('id'))
+    scan_agg = active_qs.filter(kind='skan').aggregate(bytes=Sum('file_size'), count=Count('id'))
     scan_bytes = scan_agg['bytes'] or 0
     scan_count = scan_agg['count'] or 0
 
-    cloud_used_bytes = foto_bytes + xray_bytes + scan_bytes
+    # Chiqindilar qutisi (o'chirilgan, lekin Cloupard'da saqlanib turganlar)
+    trashed_agg = trashed_qs.aggregate(bytes=Sum('file_size'), count=Count('id'))
+    trashed_bytes = trashed_agg['bytes'] or 0
+    trashed_count = trashed_agg['count'] or 0
+
+    active_cloud_bytes = foto_bytes + xray_bytes + scan_bytes
+    cloud_used_bytes = active_cloud_bytes + trashed_bytes
     cloud_used_mb = round(cloud_used_bytes / (1024 ** 2), 2)
     cloud_used_gb = round(cloud_used_bytes / (1024 ** 3), 4)
 
@@ -194,6 +202,11 @@ def compute_clinic_storage(clinic_id):
             'used_bytes': cloud_used_bytes,
             'used_mb': cloud_used_mb,
             'used_gb': cloud_used_gb,
+            'active_bytes': active_cloud_bytes,
+            'active_mb': round(active_cloud_bytes / (1024 ** 2), 2),
+            'trashed_bytes': trashed_bytes,
+            'trashed_mb': round(trashed_bytes / (1024 ** 2), 2),
+            'trashed_count': trashed_count,
             'free_gb': cloud_free_gb,
             'usage_percent': cloud_percent,
             'warning': cloud_warning,

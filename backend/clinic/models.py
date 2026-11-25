@@ -339,10 +339,16 @@ class PatientMedia(models.Model):
     file_type = models.CharField(max_length=120, blank=True)
     meta = models.JSONField(default=dict, blank=True)  # extractedList, filesCount, notes, scanDate, ...
     uploaded_at = models.DateTimeField(auto_now_add=True)
+    is_deleted = models.BooleanField(default=False)
+    deleted_at = models.DateTimeField(null=True, blank=True)
+    deleted_by = models.CharField(max_length=200, blank=True)
 
     class Meta:
         ordering = ['-uploaded_at']
-        indexes = [models.Index(fields=['clinic', 'patient', 'kind'])]
+        indexes = [
+            models.Index(fields=['clinic', 'patient', 'kind']),
+            models.Index(fields=['clinic', 'is_deleted']),
+        ]
 
     def save(self, *args, **kwargs):
         # Fayl BIRINCHI marta yozilganda u qaysi backend'ga tushganini belgilab qo'yamiz
@@ -355,8 +361,29 @@ class PatientMedia(models.Model):
             self.meta = meta
         super().save(*args, **kwargs)
 
+    def delete(self, *args, **kwargs):
+        from .storage import delete_media_file
+        try:
+            delete_media_file(self)
+        except Exception:
+            pass
+        super().delete(*args, **kwargs)
+
     def __str__(self):
         return f"{self.kind} • {self.file_name} (bemor {self.patient_id})"
+
+
+from django.db.models.signals import post_delete
+from django.dispatch import receiver
+
+@receiver(post_delete, sender=PatientMedia)
+def _on_patient_media_post_delete(sender, instance, **kwargs):
+    from .storage import delete_media_file
+    try:
+        delete_media_file(instance)
+    except Exception:
+        pass
+
 
 
 class PhotoProtocol(models.Model):
