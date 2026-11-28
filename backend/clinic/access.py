@@ -101,7 +101,13 @@ class AccountMiddleware:
             if write and path.startswith(('/api/service-catalog/', '/api/doctor-naryads/')) and principal.role not in ('director', 'deputy_director', 'admin'):
                 return JsonResponse({'detail': 'Narx katalogini o‘zgartirish ruxsati yo‘q.'}, status=403)
             if principal.kind == 'technician':
-                if not any(path.startswith(p) for p in ('/api/lab-orders/', '/api/technicians/', '/api/auth/logout/', '/api/auth/me/')):
+                tech_allowed = ('/api/lab-orders/', '/api/technicians/', '/api/auth/logout/', '/api/auth/me/')
+                tech_read_allowed = ('/api/patient-media/', '/api/photo-protocol/')
+                if any(path.startswith(p) for p in tech_allowed):
+                    pass
+                elif not write and any(path.startswith(p) for p in tech_read_allowed):
+                    pass
+                else:
                     return JsonResponse({'detail': 'Texnik uchun bu bo‘lim yopiq.'}, status=403)
             elif write and path.startswith(('/api/employees/', '/api/branches/', '/api/workplaces/', '/api/specialties/')) and principal.role not in ('director', 'deputy_director', 'admin'):
                 return JsonResponse({'detail': 'Xodimlarni boshqarish ruxsati yo‘q.'}, status=403)

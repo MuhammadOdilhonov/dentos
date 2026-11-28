@@ -164,19 +164,42 @@ function TechnicianPortalPageContent() {
   const loadData = async () => {
     setLoading(true);
     try {
+      const isTechUser = user?.role === 'technician';
       const [techs, orders, clns] = await Promise.all([
         clinicApi.getTechnicians(),
         clinicApi.getLabOrders(),
-        clinicApi.getClinics()
+        isTechUser ? Promise.resolve([] as ClinicTenant[]) : clinicApi.getClinics()
       ]);
 
-      setClinics(clns);
       setLabOrders(orders);
       setAllTechs(techs);
 
       // Find tech matching current user or technician role
       let matched = techs.find(t => t.username === user?.username || t.name === user?.name);
-      if (!matched && techs.length > 0) matched = techs[0];
+      if (!matched && !isTechUser && techs.length > 0) matched = techs[0];
+      if (isTechUser && matched) {
+        const linkedNames = Array.from(new Set([
+          ...(matched.linked_clinics || []),
+          ...orders.map(o => o.clinic_name).filter((n): n is string => Boolean(n))
+        ]));
+        setClinics(linkedNames.map((name, idx) => ({
+          id: idx + 1,
+          name,
+          logo: name.slice(0, 2).toUpperCase(),
+          branch: '',
+          director_name: '',
+          phone: '',
+          plan_tier: 'Professional',
+          max_doctors: 0,
+          storage_quota_gb: 0,
+          storage_used_gb: 0,
+          status: 'active' as const,
+          linked_technicians: [matched.id],
+          enabled_modules: {}
+        })));
+      } else {
+        setClinics(clns);
+      }
       if (matched) {
         if (!matched.price_list || matched.price_list.length === 0) {
           matched.price_list = STANDARD_TECHNICIAN_SERVICES;

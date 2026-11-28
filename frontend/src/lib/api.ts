@@ -20,6 +20,16 @@ import {
 // proxies it. Never hardcode 127.0.0.1 — that would bypass the proxy in a browser.
 const API_BASE = process.env.NEXT_PUBLIC_API_URL || '/api';
 
+function isTechnicianSession(): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    const raw = localStorage.getItem('32desk_auth_user');
+    return raw ? JSON.parse(raw)?.role === 'technician' : false;
+  } catch {
+    return false;
+  }
+}
+
 export function getActiveClinicId(): number | null {
   if (typeof window === 'undefined') return null;
   try {
@@ -1486,10 +1496,14 @@ export const clinicApi = {
 
   async listPatientMedia(patientId: number, kind?: 'foto' | 'rentgen' | 'skan', overrideClinicId?: number): Promise<any[]> {
     const cid = overrideClinicId !== undefined ? overrideClinicId : getActiveClinicId();
-    if (!cid) return [];
+    const isTech = isTechnicianSession();
+    if (!cid && !isTech) return [];
     try {
-      const q = `?clinic=${cid}&patient=${patientId}${kind ? `&kind=${kind}` : ''}`;
-      const res = await apiFetch(`${API_BASE}/patient-media/${q}`, { headers: { 'X-Clinic-ID': String(cid) }, next: { revalidate: 0 } });
+      const params = new URLSearchParams({ patient: String(patientId) });
+      if (cid) params.append('clinic', String(cid));
+      if (kind) params.append('kind', kind);
+      const headers: Record<string, string> = cid ? { 'X-Clinic-ID': String(cid) } : {};
+      const res = await apiFetch(`${API_BASE}/patient-media/?${params.toString()}`, { headers, next: { revalidate: 0 } });
       if (!res.ok) return [];
       return await res.json();
     } catch (error) { if (error instanceof ApiError && !isDemoClinic()) throw error; return []; }
@@ -1647,12 +1661,16 @@ export const clinicApi = {
   // ── Foto-protokol hujjati (BAZADA) ──
   async fetchPatientPhotoDoc(patientId: number, overrideClinicId?: number, slot: number = 1): Promise<any[] | null> {
     const cid = overrideClinicId !== undefined ? overrideClinicId : getActiveClinicId();
-    if (!cid) return null;
+    const isTech = isTechnicianSession();
+    if (!cid && !isTech) return null;
     try {
       // report=false — bu O'QISH; muvaffaqiyatsiz bo'lsa global "Saqlanmadi" (yozish) bannerini
       // chiqarMAYDI. Xatoda `null` qaytaramiz: chaqiruvchi (studio) buni "o'qilmadi" deb biladi
       // va BO'SH hujjat bilan ustidan yozmaydi; [] esa "server bo'sh" (haqiqiy) degani.
-      const res = await apiFetch(`${API_BASE}/photo-protocol/?clinic=${cid}&patient=${patientId}&slot=${slot}`, { headers: { 'X-Clinic-ID': String(cid) }, next: { revalidate: 0 } }, false);
+      const params = new URLSearchParams({ patient: String(patientId), slot: String(slot) });
+      if (cid) params.append('clinic', String(cid));
+      const headers: Record<string, string> = cid ? { 'X-Clinic-ID': String(cid) } : {};
+      const res = await apiFetch(`${API_BASE}/photo-protocol/?${params.toString()}`, { headers, next: { revalidate: 0 } }, false);
       if (!res.ok) return null;
       const data = await res.json();
       return Array.isArray(data.doc) ? data.doc : [];
@@ -2851,7 +2869,7 @@ export const clinicApi = {
     }
 
     try {
-      await apiFetch(`${API_BASE}/lab-orders/${id}/`, {
+      const res = await apiFetch(`${API_BASE}/lab-orders/${id}/`, {
         method: 'PATCH',
         headers: {
           'Content-Type': 'application/json',
@@ -2859,6 +2877,14 @@ export const clinicApi = {
         },
         body: JSON.stringify(updates)
       });
+      if (res.ok) {
+        const saved = await res.json();
+        const nextList = list.some(o => o.id === saved.id)
+          ? list.map(o => (o.id === saved.id ? saved : o))
+          : [saved, ...list];
+        this.saveLabOrders(nextList, cid || undefined);
+        return saved;
+      }
     } catch (error) { if (error instanceof ApiError && !isDemoClinic()) throw error; }
 
     return updatedItem;

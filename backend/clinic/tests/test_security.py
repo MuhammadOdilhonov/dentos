@@ -521,6 +521,84 @@ class TenantSecurityTests(TestCase):
         ids = {o['id'] for o in c.get('/api/lab-orders/').json()}
         self.assertIn(order.pk, ids)
 
+    def test_linked_technician_with_high_id_receives_clinic_orders(self):
+        # Create >3 technicians so the target technician has id >= 4
+        for idx in range(3):
+            DentalTechnician.objects.create(
+                name=f'Seed Tech {idx}', username=f'seed_tech_{idx}',
+                password=make_password('Tech-pass-123!'), lab_name='Seed Lab')
+        tech = DentalTechnician.objects.create(
+            name='Real Tech', username='real_tech',
+            password=make_password('Tech-pass-123!'), lab_name='Real Lab')
+        self.assertGreater(tech.pk, 3)
+
+        clinic_client = self.login('dir_a', 'A-strong-pass-123!')
+        avail = clinic_client.get('/api/technicians/available/')
+        self.assertEqual(avail.status_code, 200)
+        self.assertIn(tech.pk, {t['id'] for t in avail.json()})
+
+        link_res = clinic_client.post(
+            '/api/technicians/toggle_link/',
+            {'technician_id': tech.pk, 'action': 'link'},
+            format='json', **WRITE)
+        self.assertEqual(link_res.status_code, 200)
+
+        order_res = clinic_client.post('/api/lab-orders/', {
+            'patient': self.pat_a.pk,
+            'patient_name': self.pat_a.full_name,
+            'doctor': self.doc_a.pk,
+            'doctor_name': self.doc_a.full_name,
+            'technician': tech.pk,
+            'technician_name': tech.name,
+            'tooth_numbers': '11',
+            'work_type': 'Zirconia crown',
+            'status': 'biriktirildi',
+        }, format='json', **WRITE)
+        self.assertEqual(order_res.status_code, 201)
+        order_id = order_res.json()['id']
+
+        tech_client = self.login('real_tech', 'Tech-pass-123!')
+        tech_me = tech_client.get('/api/technicians/')
+        self.assertEqual(tech_me.status_code, 200)
+        self.assertEqual([t['id'] for t in tech_me.json()], [tech.pk])
+
+        tech_orders = tech_client.get('/api/lab-orders/')
+        self.assertEqual(tech_orders.status_code, 200)
+        self.assertIn(order_id, {o['id'] for o in tech_orders.json()})
+
+        patch_res = tech_client.patch(
+            f'/api/lab-orders/{order_id}/',
+            {'status': 'texnik oldi'},
+            format='json', **WRITE)
+        self.assertEqual(patch_res.status_code, 200)
+        self.assertEqual(patch_res.json()['status'], 'texnik oldi')
+
+        # Technician can read foto/rentgen/skan media & photo-protocol ONLY for assigned patients
+        from django.core.files.uploadedfile import SimpleUploadedFile
+        from clinic.models import PatientMedia
+        media_a = PatientMedia.objects.create(
+            clinic=self.a, patient=self.pat_a, kind='skan',
+            file=SimpleUploadedFile('scan.stl', b'solid test'),
+            file_name='scan.stl', file_size=10, file_type='model/stl')
+        media_b = PatientMedia.objects.create(
+            clinic=self.b, patient=self.pat_b, kind='rentgen',
+            file=SimpleUploadedFile('xray.png', b'pngdata'),
+            file_name='xray.png', file_size=7, file_type='image/png')
+
+        list_a = tech_client.get(f'/api/patient-media/?patient={self.pat_a.pk}&kind=skan')
+        self.assertEqual(list_a.status_code, 200)
+        self.assertEqual([m['id'] for m in list_a.json()], [media_a.pk])
+        self.assertEqual(tech_client.get(f'/api/patient-media/{media_a.pk}/download/').status_code, 200)
+        self.assertEqual(tech_client.get(f'/api/photo-protocol/?patient={self.pat_a.pk}&slot=1').status_code, 200)
+
+        # Unassigned patient media & photo-protocol are blocked, and writes are 403
+        list_b = tech_client.get(f'/api/patient-media/?patient={self.pat_b.pk}')
+        self.assertEqual(list_b.status_code, 200)
+        self.assertEqual(list_b.json(), [])
+        self.assertEqual(tech_client.get(f'/api/patient-media/{media_b.pk}/download/').status_code, 404)
+        self.assertEqual(tech_client.get(f'/api/photo-protocol/?patient={self.pat_b.pk}&slot=1').status_code, 404)
+        self.assertEqual(tech_client.post('/api/photo-protocol/', {'patient': self.pat_a.pk}, format='json', **WRITE).status_code, 403)
+
 
 class CreateAdminCommandTests(TestCase):
     """Production bootstrap: xavfsiz superadmin yaratish (seed_platform'siz)."""

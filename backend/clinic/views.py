@@ -1226,6 +1226,8 @@ class DentalTechnicianViewSet(TenantViewSet):
 
     def get_queryset(self):
         qs = super().get_queryset()
+        if getattr(self.request.user, 'kind', None) == 'technician':
+            return qs
         all_requested = self.request.query_params.get('all', None)
         if all_requested == 'true' or self.request.user.is_superuser:
             return qs
@@ -1237,13 +1239,18 @@ class DentalTechnicianViewSet(TenantViewSet):
                 linked_ids = clinic.linked_technicians or []
                 return qs.filter(id__in=linked_ids)
             return qs.none()
+        if settings.ENFORCE_API_AUTH:
+            return qs.none()
         # Default demo clinic (id 1)
         return qs.filter(id__in=[1, 2, 3])
 
     @action(detail=False, methods=['get'])
     def available(self, request):
         """Klinikaga ulanishi mumkin bo'lgan barcha faol laboratoriya texniklari"""
-        techs = self.get_queryset().filter(is_active=True).order_by('name')
+        if getattr(request.user, 'kind', None) == 'technician':
+            techs = self.get_queryset().filter(is_active=True).order_by('name')
+        else:
+            techs = DentalTechnician.objects.filter(is_active=True).order_by('name')
         return Response(DentalTechnicianSerializer(techs, many=True).data)
 
     @action(detail=False, methods=['post'])
@@ -1735,16 +1742,22 @@ class PatientMediaViewSet(TenantViewSet):
     serializer_class = PatientMediaSerializer
 
     def get_queryset(self):
-        qs = super().get_queryset()
-        clinic_id = get_clinic_id(self.request)
-        u = getattr(self.request, 'crm_principal', None)
-        is_super = self.request.user.is_superuser or (u and u.is_superuser)
-        if clinic_id:
-            qs = qs.filter(clinic_id=clinic_id)
-        elif u and u.clinic_id and not is_super:
-            qs = qs.filter(clinic_id=u.clinic_id)
-        elif not is_super:
-            return qs.none()
+        if getattr(self.request.user, 'kind', None) == 'technician':
+            allowed_patient_ids = DentalLabOrder.objects.filter(
+                technician_id=self.request.user.pk
+            ).values_list('patient_id', flat=True)
+            qs = PatientMedia.objects.filter(patient_id__in=allowed_patient_ids).order_by('-uploaded_at')
+        else:
+            qs = super().get_queryset()
+            clinic_id = get_clinic_id(self.request)
+            u = getattr(self.request, 'crm_principal', None)
+            is_super = self.request.user.is_superuser or (u and u.is_superuser)
+            if clinic_id:
+                qs = qs.filter(clinic_id=clinic_id)
+            elif u and u.clinic_id and not is_super:
+                qs = qs.filter(clinic_id=u.clinic_id)
+            elif not is_super:
+                return qs.none()
         patient_id = self.request.query_params.get('patient')
         if patient_id:
             qs = qs.filter(patient_id=patient_id)
@@ -2177,7 +2190,15 @@ def photo_protocol(request):
         return Response({'ok': False, 'error': 'patient kerak'}, status=400)
 
     from django.shortcuts import get_object_or_404
-    get_object_or_404(Patient, pk=patient_id, clinic_id=clinic_id)
+    if getattr(request.user, 'kind', None) == 'technician':
+        if request.method != 'GET':
+            return Response({'detail': 'Texnik faqat ko‘ra oladi.'}, status=403)
+        if not DentalLabOrder.objects.filter(technician_id=request.user.pk, patient_id=patient_id).exists():
+            return Response({'detail': 'Topilmadi.'}, status=404)
+        patient_obj = get_object_or_404(Patient, pk=patient_id)
+        clinic_id = patient_obj.clinic_id
+    else:
+        get_object_or_404(Patient, pk=patient_id, clinic_id=clinic_id)
 
     def _slot_num(val, default=1):
         try:

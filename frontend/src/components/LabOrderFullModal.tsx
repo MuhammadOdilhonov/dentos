@@ -578,8 +578,8 @@ export default function LabOrderFullModal({
       }
       try {
         const [mediaRows, photoDoc] = await Promise.all([
-          clinicApi.listPatientMedia(pid, 'foto').catch(() => []),
-          clinicApi.fetchPatientPhotoDoc(pid).catch(() => null)
+          clinicApi.listPatientMedia(pid, 'foto', order?.clinic ?? undefined).catch(() => []),
+          clinicApi.fetchPatientPhotoDoc(pid, order?.clinic ?? undefined).catch(() => null)
         ]);
         const urls: string[] = [];
         if (Array.isArray(mediaRows)) {

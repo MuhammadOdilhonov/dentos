@@ -23,7 +23,14 @@ class TenantModelSerializer(serializers.ModelSerializer):
         cid = get_clinic_id(request)
         model = self.Meta.model
         if 'clinic' in self.fields and model is not ClinicTenant:
-            if not cid and not request.user.is_superuser:
+            is_tech_order_update = (
+                getattr(request.user, 'kind', None) == 'technician'
+                and model.__name__ == 'DentalLabOrder'
+                and self.instance is not None
+            )
+            if is_tech_order_update:
+                attrs.pop('clinic', None)
+            elif not cid and not request.user.is_superuser:
                 raise serializers.ValidationError('Klinika kerak.')
             if cid:
                 if attrs.get('clinic') and attrs['clinic'].pk != cid:

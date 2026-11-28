@@ -204,7 +204,6 @@ function SuperAdminPageContent() {
 
   const [isTechModalOpen, setIsTechModalOpen] = useState(false);
   const [editingTech, setEditingTech] = useState<DentalTechnician | null>(null);
-  const [showPasswordMap, setShowPasswordMap] = useState<Record<number, boolean>>({});
   const [copiedId, setCopiedId] = useState<number | null>(null);
   const [techForm, setTechForm] = useState({
     name: '',
@@ -806,7 +805,7 @@ function SuperAdminPageContent() {
 
   const handleOpenEditTech = (tech: DentalTechnician) => {
     setEditingTech(tech);
-    setTechForm({ name: tech.name, lab_name: tech.lab_name, phone: tech.phone || '+998 90 ', username: tech.username, password: tech.password || '123456' });
+    setTechForm({ name: tech.name, lab_name: tech.lab_name, phone: tech.phone || '+998 90 ', username: tech.username, password: '' });
     setIsTechModalOpen(true);
   };
 
@@ -814,13 +813,16 @@ function SuperAdminPageContent() {
     e.preventDefault();
     if (!techForm.name.trim() || !techForm.username.trim()) return;
     if (editingTech) {
-      const updated = await clinicApi.updateTechnician(editingTech.id, {
+      const payload: Partial<DentalTechnician> = {
         name: techForm.name,
         lab_name: techForm.lab_name,
         phone: techForm.phone,
         username: techForm.username,
-        password: techForm.password
-      });
+      };
+      if (techForm.password.trim()) {
+        payload.password = techForm.password.trim();
+      }
+      const updated = await clinicApi.updateTechnician(editingTech.id, payload);
       setTechnicians(technicians.map(t => (t.id === editingTech.id ? updated : t)));
       showToast(tr('superadmin.toastTechUpdated'));
     } else {
@@ -841,7 +843,7 @@ function SuperAdminPageContent() {
   };
 
   const handleCopyCredentials = (tech: DentalTechnician) => {
-    const text = `Zubnoy texnik kirishi\nSayt: ${window.location.origin}/technician\nLogin: ${tech.username}\nParol: ${tech.password || '123456'}`;
+    const text = `Zubnoy texnik kirishi\nSayt: ${window.location.origin}/login\nLogin: ${tech.username}`;
     navigator.clipboard.writeText(text);
     setCopiedId(tech.id);
     showToast(tr('superadmin.toastCredsCopied'));
@@ -2220,15 +2222,6 @@ function SuperAdminPageContent() {
                 <div className="flex items-center justify-between px-3.5 py-2.5">
                   <span className="text-xs text-slate-400">{tr('superadmin.login')}</span>
                   <code className="text-xs font-semibold text-slate-700 dark:text-slate-200">{tech.username}</code>
-                </div>
-                <div className="flex items-center justify-between px-3.5 py-2.5">
-                  <span className="text-xs text-slate-400">{tr('superadmin.password')}</span>
-                  <div className="flex items-center gap-1.5">
-                    <span className="font-mono text-xs text-slate-700 dark:text-slate-200">{showPasswordMap[tech.id] ? tech.password || '123456' : '••••••'}</span>
-                    <button onClick={() => setShowPasswordMap({ ...showPasswordMap, [tech.id]: !showPasswordMap[tech.id] })} className="text-slate-400 hover:text-slate-600">
-                      {showPasswordMap[tech.id] ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
-                    </button>
-                  </div>
                 </div>
                 <div className="flex items-center justify-between px-3.5 py-2.5">
                   <span className="text-xs text-slate-400">{tr('superadmin.phone')}</span>
@@ -3688,8 +3681,8 @@ function SuperAdminPageContent() {
               </div>
             </div>
             <div className="space-y-1">
-              <label className={LABEL}>Parol <span className="text-red-500">*</span></label>
-              <input required value={techForm.password} onChange={e => setTechForm({ ...techForm, password: e.target.value })} className={`${INPUT} font-mono`} />
+              <label className={LABEL}>Parol {!editingTech && <span className="text-red-500">*</span>}</label>
+              <input required={!editingTech} type="password" value={techForm.password} onChange={e => setTechForm({ ...techForm, password: e.target.value })} placeholder={editingTech ? "O'zgartirish uchun yangi parol..." : 'Parol'} className={`${INPUT} font-mono`} />
             </div>
           </div>
           <div className="pt-4 border-t border-slate-100 dark:border-slate-800 flex justify-end gap-3">

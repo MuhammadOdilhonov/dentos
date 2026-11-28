@@ -2,7 +2,7 @@
 
 import React, { useState, useEffect } from 'react';
 import { isDemoClinic } from '../lib/api';
-import { useAuth } from '../lib/auth';
+import { useAuth, DEMO_LOGINS } from '../lib/auth';
 
 // Demo rejimda tepada ko'rinadigan ingichka ogohlantirish qatori.
 // Matn 3 tilda (uz/ru/en) karusel kabi aylanib turadi — "ma'lumotlar saqlanmaydi".
@@ -16,8 +16,11 @@ export default function DemoBanner() {
   const { user, isInitialized } = useAuth();
   const [idx, setIdx] = useState(0);
 
-  // Demo sessiyasi: demo klinika (#1) yoki demo texnik akkaunti.
-  const isDemo = isInitialized && !!user && (isDemoClinic() || user.role === 'technician');
+  // Demo sessiyasi: demo klinika (#1) yoki faqat 1-chi yaratilgan demo texnik akkaunti.
+  const isDemoTechnician =
+    user?.role === 'technician' &&
+    (Number(user.id) === 1 || user.username === DEMO_LOGINS.technician?.username);
+  const isDemo = isInitialized && !!user && (isDemoClinic() || isDemoTechnician);
 
   useEffect(() => {
     if (!isDemo) return;
