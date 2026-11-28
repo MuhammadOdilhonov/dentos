@@ -287,6 +287,22 @@ class DentalLabOrderSerializer(TenantModelSerializer):
     class Meta:
         model = DentalLabOrder
         fields = '__all__'
+        extra_kwargs = {
+            'tooth_numbers': {'allow_blank': True, 'required': False},
+            'work_type': {'allow_blank': True, 'required': False},
+            'technician_name': {'allow_blank': True, 'required': False},
+        }
+
+    def to_internal_value(self, data):
+        if hasattr(data, 'copy'):
+            data = data.copy()
+        elif isinstance(data, dict):
+            data = dict(data)
+        if isinstance(data, dict):
+            for date_field in ('received_date', 'due_date', 'primerka_date', 'zdacha_date'):
+                if data.get(date_field) == '':
+                    data[date_field] = None
+        return super().to_internal_value(data)
 
     def get_branch_name(self, obj):
         if obj.branch:

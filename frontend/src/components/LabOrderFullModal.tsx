@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { DentalLabOrder, Employee, Patient, DentalTechnician, TechnicianPriceItem, Branch } from '../lib/types';
-import { clinicApi } from '../lib/api';
+import { clinicApi, isDemoClinic } from '../lib/api';
 import { useI18n } from '../lib/i18n';
 import { useAuth } from '../lib/auth';
 import LabOrderReceiptModal from './LabOrderReceiptModal';
@@ -271,6 +271,7 @@ export default function LabOrderFullModal({
   const [patientName, setPatientName] = useState<string>(order?.patient_name || '');
   const [patientPhone, setPatientPhone] = useState<string>(order?.patient_phone || '');
   const [uploadedPhotos, setUploadedPhotos] = useState<string[]>([]);
+  const [backendPhotos, setBackendPhotos] = useState<string[]>([]);
   const [selectedDoctorId, setSelectedDoctorId] = useState<number>(order?.doctor || initialDoctorId || 0);
   const [doctorName, setDoctorName] = useState<string>(order?.doctor_name || '');
   const [selectedTechId, setSelectedTechId] = useState<number>(order?.technician || initialTechnicianId || 0);
@@ -516,7 +517,7 @@ export default function LabOrderFullModal({
     return () => document.removeEventListener('mousedown', handleClickOutside);
   }, []);
 
-  // Check real binary media in IndexedDB for patient and order
+  // Check real binary media metadata for patient and order (no full binary download)
   useEffect(() => {
     async function checkMedia() {
       const pid = selectedPatientId || order?.patient;
@@ -524,15 +525,16 @@ export default function LabOrderFullModal({
       if (pid || oid) {
         let scan = null;
         let xray = null;
-        if (oid) {
-          scan = await dentalMediaStore.getScan(`order_${oid}`);
-          xray = await dentalMediaStore.getRentgen(`order_${oid}`);
-        }
-        if (!scan && pid) {
-          scan = await dentalMediaStore.getScan(pid);
-        }
-        if (!xray && pid) {
-          xray = await dentalMediaStore.getRentgen(pid);
+        if (pid) {
+          [scan, xray] = await Promise.all([
+            dentalMediaStore.getScanMeta(pid),
+            dentalMediaStore.getRentgenMeta(pid)
+          ]);
+        } else if (oid) {
+          [scan, xray] = await Promise.all([
+            dentalMediaStore.getScanMeta(`order_${oid}`),
+            dentalMediaStore.getRentgenMeta(`order_${oid}`)
+          ]);
         }
 
         if (scan) {
@@ -564,6 +566,50 @@ export default function LabOrderFullModal({
       checkMedia();
     }
   }, [isOpen, selectedPatientId, order?.patient, order?.id]);
+
+  // Fetch patient photos from backend (PatientMedia & PhotoProtocol) when patient changes
+  useEffect(() => {
+    let cancelled = false;
+    async function loadBackendPhotos() {
+      const pid = selectedPatientId || order?.patient || 0;
+      if (!isOpen || !pid || isDemoClinic()) {
+        if (!cancelled) setBackendPhotos([]);
+        return;
+      }
+      try {
+        const [mediaRows, photoDoc] = await Promise.all([
+          clinicApi.listPatientMedia(pid, 'foto').catch(() => []),
+          clinicApi.fetchPatientPhotoDoc(pid).catch(() => null)
+        ]);
+        const urls: string[] = [];
+        if (Array.isArray(mediaRows)) {
+          mediaRows.forEach((m: any) => {
+            const ft = String(m?.file_type || '').toLowerCase();
+            if (m?.file_url && !ft.startsWith('video/') && !urls.includes(m.file_url)) {
+              urls.push(m.file_url);
+            }
+          });
+        }
+        if (Array.isArray(photoDoc)) {
+          photoDoc.forEach((b: any) => {
+            if (b?.kind === 'image' && b?.url && !urls.includes(b.url)) urls.push(b.url);
+            if (b?.type === 'image' && b?.src && !urls.includes(b.src)) urls.push(b.src);
+            if (Array.isArray(b?.elements)) {
+              b.elements.forEach((e: any) => {
+                const u = e?.src || e?.url;
+                if (e?.type === 'image' && u && !urls.includes(u)) urls.push(u);
+              });
+            }
+          });
+        }
+        if (!cancelled) setBackendPhotos(urls);
+      } catch {
+        if (!cancelled) setBackendPhotos([]);
+      }
+    }
+    loadBackendPhotos();
+    return () => { cancelled = true; };
+  }, [isOpen, selectedPatientId, order?.patient]);
 
   // Filtered implant systems by search query and active language
   const filteredImplants = useMemo(() => {
@@ -692,13 +738,35 @@ export default function LabOrderFullModal({
       }
     });
 
+    // 7. Check backend photos (PatientMedia & PhotoProtocol)
+    backendPhotos.forEach(p => {
+      if (p && typeof p === 'string' && !photos.includes(p)) {
+        photos.push(p);
+      }
+    });
+
     return photos;
-  }, [patients, selectedPatientId, order, uploadedPhotos]);
+  }, [patients, selectedPatientId, order, uploadedPhotos, backendPhotos]);
 
   // Handle direct photo upload inside the lab order modal
-  const handleQuickPhotoUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleQuickPhotoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file || !selectedPatientId) return;
+    e.target.value = '';
+
+    if (!isDemoClinic()) {
+      try {
+        const record = await clinicApi.uploadPatientMediaRecord(selectedPatientId, 'foto', file);
+        if (record?.file_url) {
+          setUploadedPhotos(prev => [...prev, record.file_url]);
+          setHasPhoto(true);
+          return;
+        }
+      } catch (err) {
+        console.error('Error uploading photo to backend:', err);
+      }
+    }
+
     const reader = new FileReader();
     reader.onload = (event) => {
       const dataUrl = event.target?.result as string;
@@ -937,14 +1005,14 @@ export default function LabOrderFullModal({
         patient: selectedPatientId,
         patient_name: patientName,
         patient_phone: patientPhone,
-        doctor: selectedDoctorId,
+        doctor: selectedDoctorId || undefined,
         doctor_name: doctorName,
-        branch: selectedBranchId || 1,
+        branch: selectedBranchId || undefined,
         branch_name: selectedBranchName || 'Toshkent Markaziy',
-        destination_branch: selectedDestBranchId || selectedBranchId || 1,
+        destination_branch: selectedDestBranchId || selectedBranchId || undefined,
         destination_branch_name: selectedDestBranchName || selectedBranchName || 'Toshkent Markaziy',
-        technician: selectedTechId,
-        technician_name: technicianName,
+        technician: selectedTechId || undefined,
+        technician_name: technicianName || activeTechObj?.name || '',
         work_type: workTypes.join(', '),
         tooth_numbers: selectedTeeth.join(', '),
         color_shade: primaryShade,
@@ -968,10 +1036,10 @@ export default function LabOrderFullModal({
           has_xray: hasXray,
           has_scan: hasScan
         },
-        primerka_date: primerkaDate,
-        zdacha_date: zdachaDate,
-        received_date: receivedDate,
-        due_date: zdachaDate || dueDate,
+        primerka_date: (primerkaDate || null) as any,
+        zdacha_date: (zdachaDate || null) as any,
+        received_date: (receivedDate || null) as any,
+        due_date: ((zdachaDate || dueDate) || null) as any,
         cost: techCost,
         clinic_price: clinicPrice,
         orthopedist_wishes: orthopedistWishes,
@@ -991,8 +1059,9 @@ export default function LabOrderFullModal({
       // User requested: "saqlashni bosngada modal yopilib qr-code chiqsin bo'ldi , anu oyna ochiq turvurmasin"
       setOrderForReceipt(finalSavedOrder);
       setReceiptModalOpen(true);
-    } catch (err) {
+    } catch (err: any) {
       console.error('Error saving lab order:', err);
+      alert(err?.message || 'Buyurtmani saqlashda xatolik yuz berdi.');
     } finally {
       setSaving(false);
     }

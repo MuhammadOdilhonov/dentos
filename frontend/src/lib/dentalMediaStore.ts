@@ -15,11 +15,66 @@ async function patientIdentifier(identifier: string | number): Promise<number> {
   }
   throw new Error('Media uchun haqiqiy bemor yoki laboratoriya buyurtmasi kerak.');
 }
+async function remoteMeta(identifier: string | number, kind: 'rentgen' | 'skan'): Promise<Omit<StoredMediaItem, 'file'> | null> {
+  try {
+    const patientId = await patientIdentifier(identifier);
+    const rows = await clinicApi.listPatientMedia(patientId, kind);
+    const row = rows[0];
+    if (!row?.file_url) return null;
+    return {
+      key: String(identifier),
+      fileName: row.file_name,
+      fileSize: row.file_size,
+      fileType: row.file_type,
+      isZip: (row.file_name || '').toLowerCase().endsWith('.zip'),
+      uploadedAt: row.uploaded_at,
+      extractedList: row.meta?.extractedList,
+      filesCount: row.meta?.extractedList?.length
+    };
+  } catch {
+    return null;
+  }
+}
+
+async function readCache(storeName: string, cacheKey: string): Promise<(StoredMediaItem & { mediaId?: number }) | null> {
+  try {
+    const db = await openDB();
+    return await new Promise((resolve) => {
+      const tx = db.transaction(storeName, 'readonly');
+      const req = tx.objectStore(storeName).get(cacheKey);
+      req.onsuccess = () => resolve(req.result || null);
+      req.onerror = () => resolve(null);
+    });
+  } catch {
+    return null;
+  }
+}
+
+async function writeCache(storeName: string, item: StoredMediaItem & { mediaId?: number }): Promise<void> {
+  try {
+    const db = await openDB();
+    await new Promise<void>((resolve) => {
+      const tx = db.transaction(storeName, 'readwrite');
+      tx.objectStore(storeName).put(item);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+    });
+  } catch { /* ignore cache write failures */ }
+}
+
 async function remoteLoad(identifier: string | number, kind: 'rentgen' | 'skan'): Promise<StoredMediaItem | null> {
   const patientId = await patientIdentifier(identifier);
   const rows = await clinicApi.listPatientMedia(patientId, kind);
   const row = rows[0];
   if (!row?.file_url) return null;
+
+  const storeName = kind === 'skan' ? STORE_SCANS : STORE_RENTGENS;
+  const cacheKey = `cache_${patientId}`;
+  const cached = await readCache(storeName, cacheKey);
+  if (cached && cached.mediaId === row.id && cached.fileSize === row.file_size && cached.file) {
+    return { ...cached, key: String(identifier) };
+  }
+
   const build = (file: Blob): StoredMediaItem => ({
     key: String(identifier), file, fileName: row.file_name, fileSize: row.file_size,
     fileType: row.file_type, isZip: (row.file_name || '').toLowerCase().endsWith('.zip'),
@@ -33,7 +88,11 @@ async function remoteLoad(identifier: string | number, kind: 'rentgen' | 'skan')
     const url: string | undefined = info?.url;
     if (url && /^https?:\/\//i.test(url)) {
       const direct = await fetch(url); // presigned, cross-origin, cookiesiz (Cloupard CORS kerak)
-      if (direct.ok) return build(await direct.blob());
+      if (direct.ok) {
+        const item = build(await direct.blob());
+        await writeCache(storeName, { ...item, key: cacheKey, mediaId: row.id });
+        return item;
+      }
     }
   } catch { /* presigned/CORS ishlamasa — pastdagi proksi zaxirasiga tushamiz */ }
 
@@ -46,7 +105,9 @@ async function remoteLoad(identifier: string | number, kind: 'rentgen' | 'skan')
   } catch { /* ignore */ }
   const response = await fetch(row.file_url, { credentials: 'include', headers });
   if (!response.ok) throw new Error('Faylni serverdan olib bo‘lmadi.');
-  return build(await response.blob());
+  const item = build(await response.blob());
+  await writeCache(storeName, { ...item, key: cacheKey, mediaId: row.id });
+  return item;
 }
 async function remoteDelete(identifier: string | number, kind: 'rentgen' | 'skan') {
   const patientId = await patientIdentifier(identifier);
@@ -129,6 +190,15 @@ export const dentalMediaStore = {
 
   },
 
+  async getScanMeta(identifier: string | number): Promise<Omit<StoredMediaItem, 'file'> | null> {
+    if (!identifier) return null;
+    if (!isDemoClinic()) return remoteMeta(identifier, 'skan');
+    const item = await this.getScan(identifier);
+    if (!item) return null;
+    const { file: _file, ...rest } = item;
+    return rest;
+  },
+
   async getScan(identifier: string | number): Promise<StoredMediaItem | null> {
     if (identifier && !isDemoClinic()) return remoteLoad(identifier, 'skan');
     if (!identifier) return null;
@@ -195,6 +265,15 @@ export const dentalMediaStore = {
     return item;
 
 
+  },
+
+  async getRentgenMeta(identifier: string | number): Promise<Omit<StoredMediaItem, 'file'> | null> {
+    if (!identifier) return null;
+    if (!isDemoClinic()) return remoteMeta(identifier, 'rentgen');
+    const item = await this.getRentgen(identifier);
+    if (!item) return null;
+    const { file: _file, ...rest } = item;
+    return rest;
   },
 
   async getRentgen(identifier: string | number): Promise<StoredMediaItem | null> {

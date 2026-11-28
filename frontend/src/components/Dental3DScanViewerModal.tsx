@@ -277,7 +277,7 @@ export default function Dental3DScanViewerModal({
   };
 
   // 3. Process File (ZIP or STL)
-  const handleProcessFile = async (file: File | Blob, explicitName?: string) => {
+  const handleProcessFile = async (file: File | Blob, explicitName?: string, skipSave = false) => {
     const fileName = explicitName || (file as File).name || '3d_scan.zip';
     setActiveFileName(fileName);
     setTotalFileSize(file.size);
@@ -319,21 +319,19 @@ export default function Dental3DScanViewerModal({
         setLoadingProgress(tr('scanviewer.renderProgress').replace('{n}', String(stlFiles.length)));
         await loadStlBuffers(stlFiles);
 
-        // Save into IndexedDB for patient and order
-        if (patientId) {
-          await dentalMediaStore.saveScan(patientId, file, fileName, stlFiles.map(s => s.name));
-        }
-        if (orderId) {
-          await dentalMediaStore.saveScan(`order_${orderId}`, file, fileName, stlFiles.map(s => s.name));
-        }
-
-        if (onSaveScan) {
-          onSaveScan({
-            hasScan: true,
-            fileName,
-            filesCount: stlFiles.length,
-            fileSize: file.size
-          });
+        if (!skipSave) {
+          const saveTarget = patientId || (orderId ? `order_${orderId}` : null);
+          if (saveTarget) {
+            await dentalMediaStore.saveScan(saveTarget, file, fileName, stlFiles.map(s => s.name));
+          }
+          if (onSaveScan) {
+            onSaveScan({
+              hasScan: true,
+              fileName,
+              filesCount: stlFiles.length,
+              fileSize: file.size
+            });
+          }
         }
       } else if (fileName.toLowerCase().endsWith('.stl')) {
         // Direct single STL file
@@ -345,20 +343,19 @@ export default function Dental3DScanViewerModal({
           }
         ]);
 
-        if (patientId) {
-          await dentalMediaStore.saveScan(patientId, file, fileName, [fileName]);
-        }
-        if (orderId) {
-          await dentalMediaStore.saveScan(`order_${orderId}`, file, fileName, [fileName]);
-        }
-
-        if (onSaveScan) {
-          onSaveScan({
-            hasScan: true,
-            fileName,
-            filesCount: 1,
-            fileSize: file.size
-          });
+        if (!skipSave) {
+          const saveTarget = patientId || (orderId ? `order_${orderId}` : null);
+          if (saveTarget) {
+            await dentalMediaStore.saveScan(saveTarget, file, fileName, [fileName]);
+          }
+          if (onSaveScan) {
+            onSaveScan({
+              hasScan: true,
+              fileName,
+              filesCount: 1,
+              fileSize: file.size
+            });
+          }
         }
       } else {
         throw new Error(
@@ -391,22 +388,21 @@ export default function Dental3DScanViewerModal({
 
       // 1. If passed directly via prop
       if (initialZipFile) {
-        handleProcessFile(initialZipFile, initialFileName);
+        handleProcessFile(initialZipFile, initialFileName, false);
         return;
       }
 
-      // 2. Check IndexedDB by orderId or patientId
+      // 2. Load from backend / IndexedDB cache (prefer patientId to avoid extra getLabOrders call)
       let found = null;
-      if (orderId) {
-        found = await dentalMediaStore.getScan(`order_${orderId}`);
-      }
-      if (!found && patientId) {
+      if (patientId) {
         found = await dentalMediaStore.getScan(patientId);
+      } else if (orderId) {
+        found = await dentalMediaStore.getScan(`order_${orderId}`);
       }
 
       if (isMounted) {
         if (found && found.file) {
-          handleProcessFile(found.file, found.fileName);
+          handleProcessFile(found.file, found.fileName, true);
         } else {
           setLoading(false);
           setLoadingProgress('');
