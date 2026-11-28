@@ -283,7 +283,7 @@ export default function LabOrderFullModal({
   const [selectedDestBranchName, setSelectedDestBranchName] = useState<string>(order?.destination_branch_name || order?.branch_name || 'Toshkent Markaziy');
 
   const [workTypes, setWorkTypes] = useState<string[]>(
-    order?.work_type ? order.work_type.split(',').map(s => s.trim()) : ['Sirkoniya qoplama']
+    order?.work_type ? String(order.work_type).split(',').map(s => s.trim()).filter(Boolean) : ['Sirkoniya qoplama']
   );
   const [implantSystem, setImplantSystem] = useState<string>(order?.implant_system || '');
   const [fixationType, setFixationType] = useState<string>(order?.fixation_type || 'Vintli');
@@ -293,7 +293,7 @@ export default function LabOrderFullModal({
 
   // Teeth: INITIAL IS EMPTY FOR NEW ORDERS (as explicitly requested: "birinchi yaratvokanda tish bergilagnan bo'lmasin")
   const [selectedTeeth, setSelectedTeeth] = useState<string[]>(
-    order?.tooth_numbers ? order.tooth_numbers.split(',').map(s => s.trim()).filter(Boolean) : []
+    order?.tooth_numbers ? String(order.tooth_numbers).split(',').map(s => s.trim()).filter(Boolean) : []
   );
   const [primaryShade, setPrimaryShade] = useState<string>(order?.color_shade || 'A2');
   const [toothShades, setToothShades] = useState<Record<string, string>>(order?.shade_details?.per_tooth || {});
@@ -305,28 +305,28 @@ export default function LabOrderFullModal({
 
   // Attached items (Image 2: Slepok, Lozhka, Registrator, Transfer, Analog)
   const [slepkiChoices, setSlepkiChoices] = useState<string[]>(() => {
-    const raw = order?.attached_items?.slepki || 'C-silikon';
+    const raw = String(order?.attached_items?.slepki || 'C-silikon').toLowerCase();
     const arr: string[] = [];
-    if (raw.toLowerCase().includes('a-silikon') || raw.toLowerCase().includes('а-силикон')) arr.push('A-silikon');
-    if (raw.toLowerCase().includes('c-silikon') || raw.toLowerCase().includes('с-силикон')) arr.push('C-silikon');
+    if (raw.includes('a-silikon') || raw.includes('а-силикон')) arr.push('A-silikon');
+    if (raw.includes('c-silikon') || raw.includes('с-силикон')) arr.push('C-silikon');
     return arr.length ? arr : ['C-silikon'];
   });
 
   const [lozhkaType, setLozhkaType] = useState<'metal' | 'plastik' | 'none'>(() => {
-    const raw = (order?.attached_items?.lozhka || '').toLowerCase();
+    const raw = String(order?.attached_items?.lozhka || '').toLowerCase();
     if (raw.includes('metal') || raw.includes('метал')) return 'metal';
     if (raw.includes('plast') || raw.includes('пласт')) return 'plastik';
     if (raw.includes('yo‘q') || raw.includes('нет') || raw.includes('none')) return 'none';
     return 'metal';
   });
   const [lozhkaCount, setLozhkaCount] = useState<number>(() => {
-    const raw = order?.attached_items?.lozhka || '';
+    const raw = String(order?.attached_items?.lozhka || '');
     const match = raw.match(/(\d+)/);
     return match ? Number(match[1]) : 1;
   });
 
   const [hasRegistrator, setHasRegistrator] = useState<boolean>(() => {
-    const raw = (order?.attached_items?.registrator_prikusa || '').toLowerCase();
+    const raw = String(order?.attached_items?.registrator_prikusa || '').toLowerCase();
     if (raw.includes('yo‘q') || raw.includes('нет') || raw.includes('false') || raw === 'no') return false;
     return true;
   });
@@ -416,9 +416,11 @@ export default function LabOrderFullModal({
           if (order.destination_branch) setSelectedDestBranchId(order.destination_branch);
           if (order.destination_branch_name) setSelectedDestBranchName(order.destination_branch_name);
           setOrderNumber(order.order_number || `LAB-${order.id}`);
-          if (order.work_type) setWorkTypes(order.work_type.split(',').map(s => s.trim()));
+          if (order.work_type) setWorkTypes(String(order.work_type).split(',').map(s => s.trim()).filter(Boolean));
           if (order.tooth_numbers) {
-            setSelectedTeeth(order.tooth_numbers.split(',').map(s => s.trim()).filter(Boolean));
+            setSelectedTeeth(String(order.tooth_numbers).split(',').map(s => s.trim()).filter(Boolean));
+          } else {
+            setSelectedTeeth([]);
           }
           if (order.color_shade) setPrimaryShade(order.color_shade);
           if (order.shade_details?.per_tooth) setToothShades(order.shade_details.per_tooth);
@@ -434,6 +436,31 @@ export default function LabOrderFullModal({
           setStatus(order.status || 'biriktirildi');
           setOrthopedistWishes(order.orthopedist_wishes || '');
           setPatientWishes(order.patient_wishes || '');
+
+          const att = order.attached_items || ({} as any);
+          const rawSlepki = String(att.slepki || 'C-silikon').toLowerCase();
+          const slepkiArr: string[] = [];
+          if (rawSlepki.includes('a-silikon') || rawSlepki.includes('а-силикон')) slepkiArr.push('A-silikon');
+          if (rawSlepki.includes('c-silikon') || rawSlepki.includes('с-силикон')) slepkiArr.push('C-silikon');
+          setSlepkiChoices(slepkiArr.length ? slepkiArr : ['C-silikon']);
+
+          const rawLozhka = String(att.lozhka || '').toLowerCase();
+          if (rawLozhka.includes('metal') || rawLozhka.includes('метал')) setLozhkaType('metal');
+          else if (rawLozhka.includes('plast') || rawLozhka.includes('пласт')) setLozhkaType('plastik');
+          else if (rawLozhka.includes('yo‘q') || rawLozhka.includes('yo\'q') || rawLozhka.includes('нет') || rawLozhka.includes('none')) setLozhkaType('none');
+          else setLozhkaType('metal');
+          const lozhkaMatch = String(att.lozhka || '').match(/(\d+)/);
+          setLozhkaCount(lozhkaMatch ? Number(lozhkaMatch[1]) : 1);
+
+          const rawReg = String(att.registrator_prikusa || '').toLowerCase();
+          setHasRegistrator(!(rawReg.includes('yo‘q') || rawReg.includes('yo\'q') || rawReg.includes('нет') || rawReg.includes('false') || rawReg === 'no'));
+          setTransferSystem(att.transfer_system || order.implant_system || 'AnyOne');
+          setTransferCount(att.transfer_count ?? 1);
+          setHasAnalog(att.analog_count !== undefined ? att.analog_count > 0 : true);
+          setAnalogCount(att.analog_count ?? 1);
+          setHasPhoto(att.has_photo ?? true);
+          setHasXray(att.has_xray ?? false);
+          setHasScan(att.has_scan ?? false);
         } else {
           if (initialPatientId) {
             const p = pats.find(x => x.id === initialPatientId);
@@ -619,9 +646,13 @@ export default function LabOrderFullModal({
   // Automatically check 3D scan when selected patient changes
   useEffect(() => {
     if (selectedPatientId && selectedPatientId > 0) {
-      const scanData = clinicApi.getPatient3DScan(selectedPatientId);
-      if (scanData && scanData.hasScan) {
-        setHasScan(true);
+      try {
+        const scanData = clinicApi.getPatient3DScan(selectedPatientId);
+        if (scanData && scanData.hasScan) {
+          setHasScan(true);
+        }
+      } catch {
+        // Ignore in technician/offline view where patientRecords is not hydrated
       }
     }
   }, [selectedPatientId]);
@@ -1362,9 +1393,13 @@ export default function LabOrderFullModal({
                   }}
                   className="w-full p-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 font-bold text-slate-900 dark:text-white outline-none disabled:opacity-60"
                 >
-                  {employees.map(d => (
-                    <option key={d.id} value={d.id}>{d.full_name}</option>
-                  ))}
+                  {employees.length === 0 ? (
+                    <option value={selectedDoctorId}>{doctorName || tr('labfull.doctor')}</option>
+                  ) : (
+                    employees.map(d => (
+                      <option key={d.id} value={d.id}>{d.full_name}</option>
+                    ))
+                  )}
                 </select>
               </div>
 
@@ -1420,7 +1455,7 @@ export default function LabOrderFullModal({
                   className="w-full p-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 font-bold text-slate-900 dark:text-white outline-none disabled:opacity-60"
                 >
                   {technicians.length === 0 ? (
-                    <option value={0}>{tr('labfull.noLabConnected')}</option>
+                    <option value={selectedTechId || 0}>{technicianName || tr('labfull.noLabConnected')}</option>
                   ) : (
                     technicians.map(tech => (
                       <option key={tech.id} value={tech.id}>{tech.name} ({tech.lab_name})</option>
@@ -1448,9 +1483,13 @@ export default function LabOrderFullModal({
                   }}
                   className="w-full p-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 font-bold text-slate-900 dark:text-white outline-none"
                 >
-                  {branches.map(b => (
-                    <option key={b.id} value={b.id}>{b.name}</option>
-                  ))}
+                  {branches.length === 0 ? (
+                    <option value={selectedBranchId}>{selectedBranchName || 'Toshkent Markaziy'}</option>
+                  ) : (
+                    branches.map(b => (
+                      <option key={b.id} value={b.id}>{b.name}</option>
+                    ))
+                  )}
                 </select>
               </div>
 
@@ -1470,9 +1509,13 @@ export default function LabOrderFullModal({
                   }}
                   className="w-full p-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 font-bold text-slate-900 dark:text-white outline-none"
                 >
-                  {branches.map(b => (
-                    <option key={b.id} value={b.id}>{b.name}</option>
-                  ))}
+                  {branches.length === 0 ? (
+                    <option value={selectedDestBranchId}>{selectedDestBranchName || selectedBranchName || 'Toshkent Markaziy'}</option>
+                  ) : (
+                    branches.map(b => (
+                      <option key={b.id} value={b.id}>{b.name}</option>
+                    ))
+                  )}
                 </select>
               </div>
             </div>

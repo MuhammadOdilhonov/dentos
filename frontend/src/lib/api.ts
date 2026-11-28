@@ -1369,7 +1369,7 @@ export const clinicApi = {
 
   // ── Rentgen ro'yxati (per-patient) ──
   getPatientXrays(patientId: number): any[] {
-    if (typeof window !== 'undefined' && !isDemoClinic()) return readPatientRecord(patientId, 'xrays', []);
+    if (typeof window !== 'undefined' && !isDemoClinic() && !isTechnicianSession()) return readPatientRecord(patientId, 'xrays', []);
     if (typeof window === 'undefined') return [];
     try {
       const map = JSON.parse(localStorage.getItem('32desk_patient_xrays') || '{}');
@@ -1414,7 +1414,7 @@ export const clinicApi = {
 
   // ── 3D Skan (per-patient) ──
   getPatient3DScan(patientId: number): { hasScan: boolean; scanDate?: string; notes?: string; fileName?: string; fileUrl?: string } {
-    if (typeof window !== 'undefined' && !isDemoClinic()) return readPatientRecord(patientId, 'scan', { hasScan: false });
+    if (typeof window !== 'undefined' && !isDemoClinic() && !isTechnicianSession()) return readPatientRecord(patientId, 'scan', { hasScan: false });
     if (typeof window === 'undefined') return { hasScan: false };
     try {
       const map = JSON.parse(localStorage.getItem('32desk_patient_3d_scans') || '{}');

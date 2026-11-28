@@ -137,8 +137,12 @@ function mergeSection(base: any, server: any, local: any): any {
 }
 
 export function readPatientRecord(id: number, section: string, fallback: any = []) {
-  const { key } = identity(id);
-  return records.get(key)?.[section]?.value ?? fallback;
+  try {
+    const { key } = identity(id);
+    return records.get(key)?.[section]?.value ?? fallback;
+  } catch {
+    return fallback;
+  }
 }
 // Keshni SINXRON yangilaydi (versiyaga tegmaydi). Ketma-ket tez savePatientRecord
 // chaqiruvlarida (masalan jurnal navbati bilan to'lganda) keyingi readPatientRecord

@@ -179,7 +179,7 @@ function TechnicianPortalPageContent() {
       if (!matched && !isTechUser && techs.length > 0) matched = techs[0];
       if (isTechUser && matched) {
         const linkedNames = Array.from(new Set([
-          ...(matched.linked_clinics || []),
+          ...(Array.isArray(matched.linked_clinics) ? matched.linked_clinics : []),
           ...orders.map(o => o.clinic_name).filter((n): n is string => Boolean(n))
         ]));
         setClinics(linkedNames.map((name, idx) => ({
@@ -565,7 +565,7 @@ function TechnicianPortalPageContent() {
                   : ''
               } flex items-center justify-center text-white shadow-md shadow-amber-500/20 shrink-0 font-black text-sm`}
             >
-              {currentTech?.name.slice(0, 2).toUpperCase() || 'TL'}
+              {(currentTech?.name || 'TL').slice(0, 2).toUpperCase()}
             </div>
           )}
           <div>
@@ -1282,7 +1282,7 @@ function TechnicianPortalPageContent() {
               <div key={c.id} className="p-4 rounded-2xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-2">
                 <div className="flex items-center gap-3">
                   <div className="w-10 h-10 rounded-xl bg-blue-600 text-white flex items-center justify-center font-black text-sm">
-                    {c.name.slice(0, 2).toUpperCase()}
+                    {(c.name || 'CL').slice(0, 2).toUpperCase()}
                   </div>
                   <div>
                     <h4 className="font-black text-sm text-slate-900 dark:text-white">{c.name}</h4>
@@ -1467,7 +1467,7 @@ function TechnicianPortalPageContent() {
                     brandColor.startsWith('from-') ? `bg-gradient-to-br ${brandColor}` : !brandColor.startsWith('#') ? 'bg-gradient-to-br from-amber-500 to-orange-600' : ''
                   } flex items-center justify-center text-white shadow-md shrink-0 font-black text-sm`}
                 >
-                  {currentTech.name.slice(0, 2).toUpperCase()}
+                  {(currentTech.name || 'TL').slice(0, 2).toUpperCase()}
                 </div>
               )}
               <div className="min-w-0">
