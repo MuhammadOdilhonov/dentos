@@ -50,9 +50,9 @@ export function BranchProvider({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     let mounted = true;
-    // Auth tayyor bo'lmaguncha yoki foydalanuvchi kirmaguncha himoyalangan
-    // /api/branches/ so'rovini YUBORMAYMIZ (login sahifasida 401 bo'lmasin).
-    if (!isInitialized || !user) {
+    // Auth tayyor bo'lmaguncha, foydalanuvchi kirmaguncha, yoki texnik/klinikasiz superadmin bo'lsa
+    // /api/branches/ so'rovini YUBORMAYMIZ (401/403 bo'lmasin).
+    if (!isInitialized || !user || user.role === 'technician' || (user.role === 'superadmin' && !user.clinicId)) {
       setBranches([]);
       setCurrentBranchId(null);
       setIsLoading(false);

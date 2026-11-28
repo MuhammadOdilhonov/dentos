@@ -135,8 +135,9 @@ export default function Sidebar() {
   const [pendingTaskCount, setPendingTaskCount] = useState<number>(4);
 
   useEffect(() => {
-    clinicApi.getEmployees().then((emps: Employee[]) => {
-      if (userRole === 'doctor') {
+    if (!user) return;
+    if (userRole === 'doctor') {
+      clinicApi.getEmployees().then((emps: Employee[]) => {
         const match = emps.find(
           (e: Employee) =>
             (user?.username && e.username && e.username.toLowerCase() === user.username.toLowerCase()) ||
@@ -149,13 +150,17 @@ export default function Sidebar() {
           const firstDoc = emps.find((e: Employee) => e.role === 'doctor');
           if (firstDoc) setDoctorStaffId(firstDoc.id);
         }
-      }
-    });
+      });
+    }
 
-    clinicApi.getTasks().then((tsks: ClinicTask[]) => {
-      const pCount = tsks.filter((t: ClinicTask) => t.status === 'pending').length;
-      setPendingTaskCount(pCount);
-    });
+    if (userRole !== 'technician' && userRole !== 'superadmin') {
+      clinicApi.getTasks().then((tsks: ClinicTask[]) => {
+        const pCount = tsks.filter((t: ClinicTask) => t.status === 'pending').length;
+        setPendingTaskCount(pCount);
+      });
+    } else {
+      setPendingTaskCount(0);
+    }
   }, [user, userRole]);
 
   // Role metadata (badges & quick actions)
