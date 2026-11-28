@@ -393,10 +393,10 @@ export default function LabOrderFullModal({
       setLoadingMeta(true);
       try {
         const [docs, pats, techs, brs] = await Promise.all([
-          clinicApi.getEmployees(),
-          clinicApi.getPatients(),
+          isTechReadOnly ? Promise.resolve([] as Employee[]) : clinicApi.getEmployees(),
+          isTechReadOnly ? Promise.resolve([] as Patient[]) : clinicApi.getPatients(),
           clinicApi.getTechnicians(),
-          clinicApi.getBranches()
+          isTechReadOnly ? Promise.resolve([] as Branch[]) : clinicApi.getBranches()
         ]);
         setEmployees(docs);
         setPatients(pats);
