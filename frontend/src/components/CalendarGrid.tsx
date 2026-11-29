@@ -130,7 +130,7 @@ export default function CalendarGrid({
     }
   }
 
-  const SLOT_HEIGHT = 56; // px per 30 mins
+  const SLOT_HEIGHT = 64; // px per 30 mins — fits 3-row header + note cleanly even on 30-min slots
   const BASE_HOUR = 9;
   const BASE_MINUTE = 0;
   const BASE_TOTAL_MINUTES = BASE_HOUR * 60 + BASE_MINUTE;
@@ -365,7 +365,7 @@ export default function CalendarGrid({
 
     const top = (offsetMinutes / 30) * SLOT_HEIGHT;
     const rawHeight = (diffMinutes / 30) * SLOT_HEIGHT - 3;
-    const baseHeight = Math.max(rawHeight, 24);
+    const baseHeight = Math.max(rawHeight, 26);
 
     const totalLanes = layout?.totalLanes ?? 1;
     const lane = layout?.lane ?? 0;

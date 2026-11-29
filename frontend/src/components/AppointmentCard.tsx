@@ -271,20 +271,15 @@ export default function AppointmentCard({
         </>
       ) : isCompactResting ? (
         <>
-          {/* COMPACT 30-MIN TOP COLORED HEADER */}
+          {/* COMPACT 30-MIN TOP COLORED HEADER: Row 1 Time + Status icon, Row 2 Name, Row 3 Phone */}
           <div
-            className="px-2 py-[3px] shrink-0 flex flex-col justify-center min-w-0"
+            className="px-2 py-[2px] shrink-0 flex flex-col justify-center min-w-0"
             style={{ backgroundColor: docColor, color: headerFg }}
           >
             <div className="flex items-center justify-between gap-1 min-w-0 leading-[13px]">
-              <div className="flex items-center gap-1 min-w-0 truncate">
-                <span className={`font-mono text-[10px] font-bold shrink-0 ${isDarkTextHeader ? 'text-slate-900/80' : 'text-white/90'}`}>
-                  {startTimeStr}
-                </span>
-                <span className="font-extrabold text-[11px] truncate tracking-tight">
-                  {displayName}
-                </span>
-              </div>
+              <span className={`font-mono text-[10px] font-bold truncate ${isDarkTextHeader ? 'text-slate-900/85' : 'text-white/95'}`}>
+                {isNarrow ? startTimeStr : `${startTimeStr}–${endTimeStr}`}
+              </span>
               <div
                 className="w-3.5 h-3.5 rounded-full bg-white/95 flex items-center justify-center shrink-0 shadow-2xs"
                 title={`${tk('appointment_status_label')}: ${statusLabel}`}
@@ -293,14 +288,20 @@ export default function AppointmentCard({
               </div>
             </div>
 
+            <div className="flex items-center justify-between gap-1 min-w-0 leading-[13px]">
+              <span className="font-extrabold text-[11px] truncate tracking-tight">
+                {displayName}
+              </span>
+              {appointment.sms_sent && (
+                <MessageSquare className={`w-2.5 h-2.5 shrink-0 ${isDarkTextHeader ? 'text-slate-900/80' : 'text-white/90'}`} />
+              )}
+            </div>
+
             {appointment.patient_phone && (
-              <div className="flex items-center justify-between gap-1 min-w-0 leading-[11px] mt-[1px]">
+              <div className="flex items-center min-w-0 leading-[11px]">
                 <span className={`font-mono text-[9.5px] font-semibold truncate ${isDarkTextHeader ? 'text-slate-900/80' : 'text-white/90'}`}>
                   {appointment.patient_phone}
                 </span>
-                {appointment.sms_sent && (
-                  <MessageSquare className={`w-2.5 h-2.5 shrink-0 ${isDarkTextHeader ? 'text-slate-900/80' : 'text-white/90'}`} />
-                )}
               </div>
             )}
           </div>
@@ -327,35 +328,24 @@ export default function AppointmentCard({
         </>
       ) : (
         <>
-          {/* 1. COLORED TOP HEADER: Time + Status + Patient Name + Phone */}
+          {/* 1. COLORED TOP HEADER: Time + Status icon, Patient Name below, Phone below */}
           <div
-            className="px-2.5 py-1.5 shrink-0 flex flex-col gap-0.5 min-w-0"
+            className="px-2 py-1.5 shrink-0 flex flex-col gap-0.5 min-w-0"
             style={{ backgroundColor: docColor, color: headerFg }}
           >
-            {/* Row 1: Time & Status */}
+            {/* Row 1: Time on left, Status Icon only on right */}
             <div className="flex items-center justify-between gap-1 min-w-0">
-              <span className={`flex items-center gap-1 font-mono text-[10.5px] font-bold truncate leading-none ${isDarkTextHeader ? 'text-slate-900/85' : 'text-white/95'}`}>
-                <Clock className="w-2.5 h-2.5 shrink-0 opacity-85" />
+              <span className={`flex items-center gap-1 font-mono text-[10px] font-bold truncate leading-none ${isDarkTextHeader ? 'text-slate-900/85' : 'text-white/95'}`}>
+                {!isNarrow && <Clock className="w-2.5 h-2.5 shrink-0 opacity-85" />}
                 <span className="truncate">{isNarrow ? startTimeStr : `${startTimeStr}–${endTimeStr}`}</span>
               </span>
 
-              {isNarrow ? (
-                <div
-                  className="w-4 h-4 rounded-full bg-white/95 flex items-center justify-center shrink-0 shadow-2xs"
-                  title={`${tk('appointment_status_label')}: ${statusLabel}`}
-                >
-                  <StatusIcon className="w-2.5 h-2.5" style={{ color: statusCfg.color }} />
-                </div>
-              ) : (
-                <div
-                  className="flex items-center gap-1 px-1.5 py-[2px] rounded-md text-[9.5px] font-bold bg-white/95 dark:bg-slate-900/90 shadow-2xs shrink-0 max-w-[92px]"
-                  style={{ color: statusCfg.color }}
-                  title={`${tk('appointment_status_label')}: ${statusLabel}`}
-                >
-                  <StatusIcon className="w-2.5 h-2.5 shrink-0" />
-                  <span className="truncate">{statusLabel}</span>
-                </div>
-              )}
+              <div
+                className="w-4 h-4 rounded-full bg-white/95 flex items-center justify-center shrink-0 shadow-2xs"
+                title={`${tk('appointment_status_label')}: ${statusLabel}`}
+              >
+                <StatusIcon className="w-2.5 h-2.5" style={{ color: statusCfg.color }} />
+              </div>
             </div>
 
             {/* Row 2: Patient Name (full or smart shortened surname) + SMS icon */}
