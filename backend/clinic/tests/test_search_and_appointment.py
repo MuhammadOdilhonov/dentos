@@ -118,3 +118,66 @@ class FlexibleSearchAndAppointmentTests(TestCase):
         self.assertEqual(apt.status, 'confirmed')
         self.assertEqual(apt.start_time.strftime('%H:%M'), '14:30')
         self.assertEqual(apt.end_time.strftime('%H:%M'), '16:00')
+
+    def test_max_two_overlapping_appointments_per_doctor(self):
+        client = self.login()
+
+        # 1st appointment: 09:00 - 10:00
+        r1 = client.post(
+            '/api/appointments/',
+            {
+                'patient': self.patient1.id,
+                'doctor': self.doctor.id,
+                'start_time': '2026-11-29T09:00:00',
+                'end_time': '2026-11-29T10:00:00',
+                'status': 'confirmed',
+            },
+            format='json',
+            **WRITE
+        )
+        self.assertEqual(r1.status_code, 201)
+
+        # 2nd overlapping appointment: 09:30 - 12:00 (allowed)
+        r2 = client.post(
+            '/api/appointments/',
+            {
+                'patient': self.patient2.id,
+                'doctor': self.doctor.id,
+                'start_time': '2026-11-29T09:30:00',
+                'end_time': '2026-11-29T12:00:00',
+                'status': 'confirmed',
+            },
+            format='json',
+            **WRITE
+        )
+        self.assertEqual(r2.status_code, 201)
+
+        # 3rd overlapping appointment during 09:30 - 10:00 (rejected)
+        r3 = client.post(
+            '/api/appointments/',
+            {
+                'patient': self.patient1.id,
+                'doctor': self.doctor.id,
+                'start_time': '2026-11-29T09:30:00',
+                'end_time': '2026-11-29T10:30:00',
+                'status': 'confirmed',
+            },
+            format='json',
+            **WRITE
+        )
+        self.assertEqual(r3.status_code, 400)
+
+        # Appointment at 10:00 - 11:00 only overlaps #2, so allowed (max 2)
+        r4 = client.post(
+            '/api/appointments/',
+            {
+                'patient': self.patient1.id,
+                'doctor': self.doctor.id,
+                'start_time': '2026-11-29T10:00:00',
+                'end_time': '2026-11-29T11:00:00',
+                'status': 'confirmed',
+            },
+            format='json',
+            **WRITE
+        )
+        self.assertEqual(r4.status_code, 201)

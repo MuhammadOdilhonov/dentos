@@ -8,6 +8,7 @@ import { ActiveCheckoutModal } from './ActiveCheckoutModal';
 import NewAppointmentModal from './NewAppointmentModal';
 import BlockTimeModal from './BlockTimeModal';
 import { clinicApi } from '../lib/api';
+import { checkDoctorOverlapLimit } from '../lib/appointmentOverlap';
 import { Employee, Patient, Appointment, AppointmentStatus, WorkplaceItem } from '../lib/types';
 import { useBranch } from '../lib/branchContext';
 import { useI18n } from '../lib/i18n';
@@ -62,6 +63,7 @@ export default function AppointmentsCalendar() {
   const [isNewAptModalOpen, setIsNewAptModalOpen] = useState(false);
   const [slotDoctorId, setSlotDoctorId] = useState<number | undefined>(undefined);
   const [slotTime, setSlotTime] = useState<string>('09:30');
+  const [slotDuration, setSlotDuration] = useState<number>(60);
   const [appointmentToEdit, setAppointmentToEdit] = useState<Appointment | null>(null);
 
   // Block time modal state
@@ -277,6 +279,20 @@ export default function AppointmentsCalendar() {
     setAppointmentToEdit(null);
     setSlotDoctorId(doctorId);
     setSlotTime(timeStr);
+    setSlotDuration(durationMinutes && durationMinutes >= 15 ? durationMinutes : 60);
+    setIsNewAptModalOpen(true);
+  };
+
+  // Add a 2nd concurrent appointment at the selected appointment's start time
+  const handleAddConcurrent = (apt: Appointment) => {
+    const startD = new Date(apt.start_time);
+    const hh = String(startD.getHours()).padStart(2, '0');
+    const mm = String(startD.getMinutes()).padStart(2, '0');
+    setIsPopoverOpen(false);
+    setAppointmentToEdit(null);
+    setSlotDoctorId(apt.doctor);
+    setSlotTime(`${hh}:${mm}`);
+    setSlotDuration(60);
     setIsNewAptModalOpen(true);
   };
 
@@ -552,6 +568,16 @@ export default function AppointmentsCalendar() {
           onOpenBill={handleOpenBill}
           onEdit={handleEditAppointment}
           onDelete={handleDeleteAppointment}
+          onAddConcurrent={handleAddConcurrent}
+          canAddConcurrent={(() => {
+            const s = new Date(selectedAppointment.start_time).getTime();
+            return checkDoctorOverlapLimit(
+              displayAppointments,
+              selectedAppointment.doctor,
+              s,
+              s + 15 * 60000
+            ).allowed;
+          })()}
         />
       )}
 
@@ -608,6 +634,7 @@ export default function AppointmentsCalendar() {
         patients={patients}
         defaultDoctorId={slotDoctorId}
         defaultTime={slotTime}
+        defaultDurationMinutes={slotDuration}
         selectedDate={dateParam}
         appointmentToEdit={appointmentToEdit}
         appointments={appointments}

@@ -24,7 +24,8 @@ import {
   Trash2,
   AlertTriangle,
   Building2,
-  Lock
+  Lock,
+  UserPlus
 } from 'lucide-react';
 
 interface AppointmentPopoverProps {
@@ -36,6 +37,8 @@ interface AppointmentPopoverProps {
   onOpenBill: (appointment: Appointment) => void;
   onEdit?: (appointment: Appointment) => void;
   onDelete?: (id: number) => void;
+  onAddConcurrent?: (appointment: Appointment) => void;
+  canAddConcurrent?: boolean;
 }
 
 export const STATUS_CONFIG: Record<
@@ -176,7 +179,9 @@ export default function AppointmentPopover({
   onStatusChange,
   onOpenBill,
   onEdit,
-  onDelete
+  onDelete,
+  onAddConcurrent,
+  canAddConcurrent = false
 }: AppointmentPopoverProps) {
   const { language, tk, tr } = useI18n();
   const [isStatusDropdownOpen, setIsStatusDropdownOpen] = useState(false);
@@ -512,6 +517,24 @@ export default function AppointmentPopover({
             >
               <XCircle className="w-4 h-4 text-rose-500" />
             </button>
+
+            {/* Shu vaqtga parallel 2-qabul qo'shish tugmasi */}
+            {onAddConcurrent && canAddConcurrent && (
+              <button
+                type="button"
+                onClick={() => onAddConcurrent(appointment)}
+                title={
+                  language === 'ru'
+                    ? 'Добавить 2-ю запись на это время'
+                    : language === 'en'
+                    ? 'Add 2nd concurrent appointment at this time'
+                    : 'Shu vaqtga 2-qabul qo‘shish'
+                }
+                className="w-9 h-9 rounded-xl border border-sky-200 dark:border-sky-800 bg-sky-50 dark:bg-sky-950/50 hover:bg-sky-100 dark:hover:bg-sky-900/60 text-sky-600 dark:text-sky-400 flex items-center justify-center transition shadow-xs active:scale-95"
+              >
+                <UserPlus className="w-4 h-4" />
+              </button>
+            )}
           </div>
 
           {/* O'ng tomonda ko'k [💳 Счет] tugmasi */}

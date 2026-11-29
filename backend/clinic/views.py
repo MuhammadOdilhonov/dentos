@@ -2,6 +2,7 @@ from django.conf import settings
 from .access import login_response
 from rest_framework import viewsets, status
 from rest_framework.decorators import action, api_view
+from rest_framework.exceptions import ValidationError
 from rest_framework.response import Response
 from django.utils import timezone
 from django.db.models import Sum, Q, Count
@@ -790,7 +791,54 @@ class AppointmentViewSet(TenantViewSet):
         kwargs['partial'] = True
         return self.update(request, *args, **kwargs)
 
+    def _validate_doctor_overlap_limit(self, validated_data, instance=None):
+        status_val = validated_data.get('status') or (instance.status if instance else 'unconfirmed')
+        if status_val in ('cancelled', 'no_show', 'blocked'):
+            return
+
+        doctor = validated_data.get('doctor') or (instance.doctor if instance else None)
+        start_dt = validated_data.get('start_time') or (instance.start_time if instance else None)
+        end_dt = validated_data.get('end_time') or (instance.end_time if instance else None)
+        clinic = validated_data.get('clinic') or (instance.clinic if instance else None)
+        if not clinic and doctor and getattr(doctor, 'clinic', None):
+            clinic = doctor.clinic
+
+        if not doctor or not start_dt or not end_dt or end_dt <= start_dt:
+            return
+
+        qs = Appointment.objects.filter(
+            doctor=doctor,
+            start_time__lt=end_dt,
+            end_time__gt=start_dt,
+        ).exclude(status__in=['cancelled', 'no_show'])
+        if clinic:
+            qs = qs.filter(clinic=clinic)
+        if instance is not None:
+            qs = qs.exclude(pk=instance.pk)
+
+        if qs.filter(status='blocked').exists():
+            raise ValidationError({'detail': 'Tanlangan vaqt ushbu shifokor uchun bloklangan.'})
+
+        overlaps = list(qs.values_list('start_time', 'end_time'))
+        if not overlaps:
+            return
+
+        check_points = {start_dt}
+        for s, _e in overlaps:
+            if start_dt < s < end_dt:
+                check_points.add(s)
+
+        max_concurrent = max(
+            sum(1 for s, e in overlaps if s <= t < e)
+            for t in check_points
+        )
+        if max_concurrent >= 2:
+            raise ValidationError({
+                'detail': 'Bu shifokorda ushbu vaqtda allaqachon 2 ta qabul mavjud (maksimum 2 ta ruxsat etilgan).'
+            })
+
     def perform_create(self, serializer):
+        self._validate_doctor_overlap_limit(serializer.validated_data)
         clinic_id = get_clinic_id(self.request)
         if clinic_id:
             from .storage_calculator import compute_clinic_storage
@@ -803,6 +851,7 @@ class AppointmentViewSet(TenantViewSet):
         serializer.save()
 
     def perform_update(self, serializer):
+        self._validate_doctor_overlap_limit(serializer.validated_data, instance=serializer.instance)
         instance = serializer.save()
         svc_lang = self.request.data.get('patient_service_lang') or self.request.data.get('service_lang')
         if svc_lang and svc_lang in ('uz', 'ru', 'en') and instance.patient:

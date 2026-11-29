@@ -7,6 +7,8 @@ import { useI18n } from '../lib/i18n';
 import { buildPatientMatcher } from '../lib/patientSearch';
 import NaryadModal, { NaryadCartItem } from './NaryadModal';
 import PhoneInput from './PhoneInput';
+import MiniCalendarPicker from './MiniCalendarPicker';
+import { checkDoctorOverlapLimit, MAX_CONCURRENT_APPOINTMENTS } from '../lib/appointmentOverlap';
 import {
   X,
   User,
@@ -20,7 +22,8 @@ import {
   Check,
   Building2,
   Globe,
-  Pencil
+  Pencil,
+  AlertTriangle
 } from 'lucide-react';
 
 interface NewAppointmentModalProps {
@@ -32,6 +35,7 @@ interface NewAppointmentModalProps {
   appointments?: Appointment[];
   defaultDoctorId?: number;
   defaultTime?: string;
+  defaultDurationMinutes?: number;
   selectedDate?: string;
   presetPatient?: Patient | null;
   appointmentToEdit?: Appointment | null;
@@ -39,20 +43,40 @@ interface NewAppointmentModalProps {
   branchName?: string;
 }
 
-const DURATION_OPTIONS = [
-  { minutes: 30, labelUz: '30 daqiqa', labelRu: '30 мин.', labelEn: '30 min' },
-  { minutes: 60, labelUz: '1 soat', labelRu: '1ч.', labelEn: '1 hr' },
-  { minutes: 90, labelUz: '1.5 soat', labelRu: '1.5ч.', labelEn: '1.5 hrs' },
-  { minutes: 120, labelUz: '2 soat', labelRu: '2ч.', labelEn: '2 hrs' },
-  { minutes: 150, labelUz: '2.5 soat', labelRu: '2.5ч.', labelEn: '2.5 hrs' },
-  { minutes: 180, labelUz: '3 soat', labelRu: '3ч.', labelEn: '3 hrs' },
-  { minutes: 210, labelUz: '3.5 soat', labelRu: '3.5ч.', labelEn: '3.5 hrs' },
-  { minutes: 240, labelUz: '4 soat', labelRu: '4ч.', labelEn: '4 hrs' },
-  { minutes: 270, labelUz: '4.5 soat', labelRu: '4.5ч.', labelEn: '4.5 hrs' },
-  { minutes: 300, labelUz: '5 soat', labelRu: '5ч.', labelEn: '5 hrs' },
-  { minutes: 330, labelUz: '5.5 soat', labelRu: '5.5ч.', labelEn: '5.5 hrs' },
-  { minutes: 360, labelUz: '6 soat', labelRu: '6ч.', labelEn: '6 hrs' }
-];
+const buildDurationOptions = () => {
+  const opts: { minutes: number; labelUz: string; labelRu: string; labelEn: string }[] = [];
+  for (let mins = 15; mins <= 360; mins += 15) {
+    const h = Math.floor(mins / 60);
+    const m = mins % 60;
+    if (h === 0) {
+      opts.push({ minutes: mins, labelUz: `${m} daqiqa`, labelRu: `${m} мин.`, labelEn: `${m} min` });
+    } else if (m === 0) {
+      opts.push({
+        minutes: mins,
+        labelUz: `${h} soat`,
+        labelRu: `${h}ч.`,
+        labelEn: h === 1 ? '1 hr' : `${h} hrs`
+      });
+    } else if (m === 30) {
+      opts.push({
+        minutes: mins,
+        labelUz: `${h}.5 soat`,
+        labelRu: `${h}.5ч.`,
+        labelEn: `${h}.5 hrs`
+      });
+    } else {
+      opts.push({
+        minutes: mins,
+        labelUz: `${h} soat ${m} daq.`,
+        labelRu: `${h}ч. ${m}м.`,
+        labelEn: `${h} hr ${m}m`
+      });
+    }
+  }
+  return opts;
+};
+
+const DURATION_OPTIONS = buildDurationOptions();
 
 const getLocalDateStr = (d: Date = new Date()) => {
   const y = d.getFullYear();
@@ -61,11 +85,9 @@ const getLocalDateStr = (d: Date = new Date()) => {
   return `${y}-${m}-${day}`;
 };
 
-const addDaysToDateStr = (dateStr: string, days: number) => {
+const parseLocalDateStr = (dateStr: string): Date => {
   const [y, m, d] = dateStr.split('-').map(Number);
-  const dt = y && m && d ? new Date(y, m - 1, d) : new Date();
-  dt.setDate(dt.getDate() + days);
-  return getLocalDateStr(dt);
+  return y && m && d ? new Date(y, m - 1, d) : new Date();
 };
 
 const UZ_MONTHS = ['yanvar', 'fevral', 'mart', 'aprel', 'may', 'iyun', 'iyul', 'avgust', 'sentabr', 'oktabr', 'noyabr', 'dekabr'];
@@ -94,6 +116,7 @@ export default function NewAppointmentModal({
   appointments = [],
   defaultDoctorId,
   defaultTime = '09:30',
+  defaultDurationMinutes,
   selectedDate,
   presetPatient,
   appointmentToEdit,
@@ -121,6 +144,7 @@ export default function NewAppointmentModal({
   const [rescheduleReason, setRescheduleReason] = useState(true);
   const [startTime, setStartTime] = useState(defaultTime);
   const [durationMinutes, setDurationMinutes] = useState<number>(60);
+  const [durationStep, setDurationStep] = useState<15 | 30>(30);
   const [workplace, setWorkplace] = useState('Кресло 1');
   const [dontNotify, setDontNotify] = useState(false);
   const [treatmentNote, setTreatmentNote] = useState('');
@@ -136,9 +160,11 @@ export default function NewAppointmentModal({
 
   // Refs for click outside, focus, and auto-scrolling
   const patientInputRef = useRef<HTMLInputElement>(null);
+  const datePickerRef = useRef<HTMLDivElement>(null);
   const timeDropdownRef = useRef<HTMLDivElement>(null);
   const durationDropdownRef = useRef<HTMLDivElement>(null);
   const activeTimeSlotRef = useRef<HTMLDivElement>(null);
+  const activeDurationRef = useRef<HTMLDivElement>(null);
 
   // Update default doctor and time when props change
   useEffect(() => {
@@ -173,17 +199,20 @@ export default function NewAppointmentModal({
         setStartTime(`${hh}:${mm}`);
 
         const durMin = Math.max(
-          30,
+          15,
           Math.round((new Date(appointmentToEdit.end_time).getTime() - d.getTime()) / 60000)
         );
         // Find closest matching duration
         const match = DURATION_OPTIONS.reduce((prev, curr) =>
           Math.abs(curr.minutes - durMin) < Math.abs(prev.minutes - durMin) ? curr : prev
         );
-        setDurationMinutes(match ? match.minutes : 60);
+        const resolvedMin = match ? match.minutes : 60;
+        setDurationMinutes(resolvedMin);
+        setDurationStep(resolvedMin % 30 !== 0 ? 15 : 30);
       } catch {
         setStartTime(defaultTime || '09:30');
         setDurationMinutes(60);
+        setDurationStep(30);
       }
 
       setWorkplace(appointmentToEdit.chair_name || '');
@@ -205,8 +234,10 @@ export default function NewAppointmentModal({
     setSelectedDoctorId(defaultDoctorId || employees[0]?.id || 1);
     setServiceName('');
     setServicePrice(0);
+    const initDur = defaultDurationMinutes || 60;
     setStartTime(defaultTime || '09:30');
-    setDurationMinutes(60);
+    setDurationMinutes(initDur);
+    setDurationStep(initDur % 30 !== 0 ? 15 : 30);
     setWorkplace('');
     setDontNotify(false);
     setTreatmentNote('');
@@ -219,23 +250,30 @@ export default function NewAppointmentModal({
       }, 30);
       return () => clearTimeout(timer);
     }
-  }, [isOpen, appointmentToEdit, selectedDate]);
+  }, [isOpen, appointmentToEdit, selectedDate, defaultDurationMinutes]);
 
-  // Close modal on Escape key
+  // Close date picker or modal on Escape key
   useEffect(() => {
     if (!isOpen || showServiceNaryad) return;
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
-        onClose();
+        if (isDatePickerOpen) {
+          setIsDatePickerOpen(false);
+        } else {
+          onClose();
+        }
       }
     };
     document.addEventListener('keydown', handleKeyDown);
     return () => document.removeEventListener('keydown', handleKeyDown);
-  }, [isOpen, showServiceNaryad, onClose]);
+  }, [isOpen, showServiceNaryad, isDatePickerOpen, onClose]);
 
-  // Click outside listener for custom dropdowns
+  // Click outside listener for custom dropdowns & mini calendar
   useEffect(() => {
     function handleClickOutside(event: MouseEvent) {
+      if (datePickerRef.current && !datePickerRef.current.contains(event.target as Node)) {
+        setIsDatePickerOpen(false);
+      }
       if (timeDropdownRef.current && !timeDropdownRef.current.contains(event.target as Node)) {
         setIsTimeDropdownOpen(false);
       }
@@ -247,7 +285,7 @@ export default function NewAppointmentModal({
     return () => document.removeEventListener('mousedown', handleClickOutside);
   }, []);
 
-  // Auto-scroll time picker dropdown to current time when opened
+  // Auto-scroll time & duration picker dropdowns when opened
   useEffect(() => {
     if (isTimeDropdownOpen && activeTimeSlotRef.current) {
       setTimeout(() => {
@@ -255,6 +293,14 @@ export default function NewAppointmentModal({
       }, 50);
     }
   }, [isTimeDropdownOpen]);
+
+  useEffect(() => {
+    if (isDurationDropdownOpen && activeDurationRef.current) {
+      setTimeout(() => {
+        activeDurationRef.current?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+      }, 40);
+    }
+  }, [isDurationDropdownOpen]);
 
   // Autocomplete search results from patients list using flexible multi-token matching (deferred & sliced to avoid UI lag)
   const searchResults = useMemo(() => {
@@ -294,7 +340,7 @@ export default function NewAppointmentModal({
     return `${parts[0]} ${parts[1][0].toUpperCase()}.`;
   };
 
-  // Calculate free and occupied time slots for selected doctor on the date (Picture 4)
+  // Calculate free, partial (1/2), and full (2/2 or blocked) time slots for selected doctor on the date
   const { freeSlots, occupiedSlots } = useMemo(() => {
     if (!isOpen) return { freeSlots: [], occupiedSlots: [] };
     const docAppts = appointments.filter((a) => {
@@ -311,42 +357,69 @@ export default function NewAppointmentModal({
       return {
         startMin: s.getHours() * 60 + s.getMinutes(),
         endMin: e.getHours() * 60 + e.getMinutes(),
+        isBlocked: a.status === 'blocked',
         patientName: formatShortName(a.patient_name)
       };
     });
 
     // Slots from 08:00 to 21:00 every 15 minutes
-    const slots: { time: string; minutes: number; isOccupied: boolean; patientName?: string; isLast?: boolean }[] = [];
+    const slots: {
+      time: string;
+      minutes: number;
+      count: number;
+      isFull: boolean;
+      isBlocked: boolean;
+      patientNames: string[];
+      isLast?: boolean;
+    }[] = [];
     for (let h = 8; h <= 21; h++) {
       for (const m of [0, 15, 30, 45]) {
         if (h === 21 && m > 0) break;
         const totalM = h * 60 + m;
         const timeStr = `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`;
-        const occ = parsedAppts.find((a) => totalM >= a.startMin && totalM < a.endMin);
+        const matches = parsedAppts.filter((a) => totalM >= a.startMin && totalM < a.endMin);
+        const isBlocked = matches.some((a) => a.isBlocked);
+        const count = matches.length;
         slots.push({
           time: timeStr,
           minutes: totalM,
-          isOccupied: Boolean(occ),
-          patientName: occ?.patientName
+          count,
+          isBlocked,
+          isFull: isBlocked || count >= MAX_CONCURRENT_APPOINTMENTS,
+          patientNames: matches.map((mItem) => mItem.patientName)
         });
       }
     }
 
-    // Mark free slots that are "последнее" (oxirgisi — immediately before a busy slot)
+    // Mark free slots that are "последнее" (oxirgisi — immediately before a full slot)
     for (let i = 0; i < slots.length; i++) {
-      if (!slots[i].isOccupied) {
+      if (!slots[i].isFull) {
         const next = slots[i + 1];
-        if (next && next.isOccupied) {
+        if (next && next.isFull) {
           slots[i].isLast = true;
         }
       }
     }
 
     return {
-      freeSlots: slots.filter((s) => !s.isOccupied),
-      occupiedSlots: slots.filter((s) => s.isOccupied)
+      freeSlots: slots.filter((s) => !s.isFull),
+      occupiedSlots: slots.filter((s) => s.isFull)
     };
-  }, [appointments, selectedDoctorId, baseDateStr, appointmentToEdit]);
+  }, [isOpen, appointments, selectedDoctorId, baseDateStr, appointmentToEdit]);
+
+  // Live check for max 2 overlapping appointments on the selected doctor/date/time/duration
+  const overlapCheck = useMemo(() => {
+    if (!isOpen) return { allowed: true, maxConcurrent: 0, hasBlocked: false, conflicts: [] };
+    const startMs = new Date(`${baseDateStr}T${startTime}:00`).getTime();
+    const endMs = startMs + (durationMinutes || 60) * 60000;
+    return checkDoctorOverlapLimit(
+      appointments,
+      selectedDoctorId,
+      startMs,
+      endMs,
+      appointmentToEdit?.id ?? null
+    );
+  }, [isOpen, appointments, selectedDoctorId, baseDateStr, startTime, durationMinutes, appointmentToEdit]);
 
   const handleSelectPatient = (patient: Patient) => {
     setSelectedPatient(patient);
@@ -362,7 +435,9 @@ export default function NewAppointmentModal({
   };
 
   const currentDurationObj =
-    DURATION_OPTIONS.find((d) => d.minutes === durationMinutes) || DURATION_OPTIONS[1];
+    DURATION_OPTIONS.find((d) => d.minutes === durationMinutes) ||
+    DURATION_OPTIONS.find((d) => d.minutes === 60) ||
+    DURATION_OPTIONS[0];
 
   const currentDurationLabel =
     language === 'ru'
@@ -373,6 +448,7 @@ export default function NewAppointmentModal({
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
+    if (!overlapCheck.allowed) return;
 
     const patientName = selectedPatient ? selectedPatient.full_name : searchPatientText.trim();
     if (!patientName) return;
@@ -663,8 +739,8 @@ export default function NewAppointmentModal({
               )}
             </div>
 
-            {/* Interactive Date + time bar (clickable to change arrival date / reschedule) */}
-            <div className="space-y-2">
+            {/* Interactive Date + time bar (clickable to open Image-3 calendar picker immediately) */}
+            <div className="relative space-y-2" ref={datePickerRef}>
               <button
                 type="button"
                 onClick={() => setIsDatePickerOpen((prev) => !prev)}
@@ -687,42 +763,16 @@ export default function NewAppointmentModal({
               </button>
 
               {isDatePickerOpen && (
-                <div className="p-3 rounded-xl border border-blue-200 dark:border-blue-800 bg-slate-50/80 dark:bg-slate-800/60 flex flex-wrap items-center justify-between gap-2.5 animate-in fade-in duration-150">
-                  <div className="flex items-center gap-2">
-                    <label className="text-xs font-semibold text-slate-600 dark:text-slate-300">
-                      {language === 'ru' ? 'Дата визита:' : language === 'en' ? 'Visit date:' : 'Keladigan sana:'}
-                    </label>
-                    <input
-                      type="date"
-                      value={baseDateStr}
-                      onChange={(e) => {
-                        if (e.target.value) setAppointmentDate(e.target.value);
-                      }}
-                      className="text-xs font-mono font-semibold px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 text-slate-900 dark:text-white outline-none focus:border-blue-500"
-                    />
-                  </div>
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    {[
-                      { label: language === 'ru' ? 'Сегодня' : language === 'en' ? 'Today' : 'Bugun', val: getLocalDateStr() },
-                      { label: language === 'ru' ? 'Завтра' : language === 'en' ? 'Tomorrow' : 'Ertaga', val: addDaysToDateStr(getLocalDateStr(), 1) },
-                      { label: language === 'ru' ? 'Послезавтра' : language === 'en' ? '+2 days' : 'Indinga', val: addDaysToDateStr(getLocalDateStr(), 2) },
-                      { label: language === 'ru' ? '+1 нед.' : language === 'en' ? '+1 week' : '+1 hafta', val: addDaysToDateStr(getLocalDateStr(), 7) }
-                    ].map((preset) => (
-                      <button
-                        key={preset.label}
-                        type="button"
-                        onClick={() => setAppointmentDate(preset.val)}
-                        className={`px-2.5 py-1 rounded-lg text-xs font-semibold border transition cursor-pointer ${
-                          baseDateStr === preset.val
-                            ? 'bg-blue-600 text-white border-blue-600'
-                            : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:border-blue-400'
-                        }`}
-                      >
-                        {preset.label}
-                      </button>
-                    ))}
-                  </div>
-                </div>
+                <MiniCalendarPicker
+                  selectedDate={parseLocalDateStr(baseDateStr)}
+                  onSelectDate={(d) => {
+                    setAppointmentDate(getLocalDateStr(d));
+                    setIsDatePickerOpen(false);
+                  }}
+                  onClose={() => setIsDatePickerOpen(false)}
+                  appointments={appointments}
+                  className="absolute left-0 top-full mt-2 z-50"
+                />
               )}
 
               {isRescheduled && (
@@ -808,7 +858,7 @@ export default function NewAppointmentModal({
                       />
                     </div>
                     <div className="max-h-64 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-700/60">
-                      {/* Free slots */}
+                      {/* Free & 1/2 partial slots (still bookable up to 2 concurrent) */}
                       <div className="py-1">
                         {freeSlots.map((slot) => {
                           const isSelected = slot.time === startTime;
@@ -820,28 +870,34 @@ export default function NewAppointmentModal({
                                 setStartTime(slot.time);
                                 setIsTimeDropdownOpen(false);
                               }}
-                              className={`px-3 py-2 text-xs flex items-center justify-between cursor-pointer transition ${
+                              className={`px-3 py-2 text-xs flex items-center justify-between gap-2 cursor-pointer transition ${
                                 isSelected
                                   ? 'bg-blue-50 dark:bg-blue-950/70 text-blue-600 dark:text-sky-400 font-bold'
+                                  : slot.count === 1
+                                  ? 'bg-sky-50/40 dark:bg-sky-950/20 hover:bg-sky-50 dark:hover:bg-sky-950/40 text-slate-800 dark:text-slate-100'
                                   : 'hover:bg-slate-50 dark:hover:bg-slate-700/60 text-slate-800 dark:text-slate-100'
                               }`}
                             >
                               <span className="font-mono text-sm">{slot.time}</span>
-                              {slot.isLast && (
-                                <span className="text-[11px] text-slate-400 dark:text-slate-500 font-medium">
-                                  {language === 'ru' ? 'последнее' : 'oxirgisi'}
+                              {slot.count === 1 ? (
+                                <span className="text-[10px] px-1.5 py-0.5 rounded bg-sky-100 dark:bg-sky-900/60 text-sky-700 dark:text-sky-300 font-semibold truncate max-w-[140px]">
+                                  1/2 · {slot.patientNames[0]}
                                 </span>
-                              )}
+                              ) : slot.isLast ? (
+                                <span className="text-[11px] text-slate-400 dark:text-slate-500 font-medium">
+                                  {language === 'ru' ? 'последнее' : language === 'en' ? 'last' : 'oxirgisi'}
+                                </span>
+                              ) : null}
                             </div>
                           );
                         })}
                       </div>
 
-                      {/* Occupied slots (ЗАНЯТО) */}
+                      {/* Full (2/2) or Blocked slots */}
                       {occupiedSlots.length > 0 && (
                         <div>
                           <div className="px-3 py-1.5 bg-slate-50 dark:bg-slate-900/60 text-[10px] font-black uppercase tracking-wider text-slate-400">
-                            {language === 'ru' ? 'ЗАНЯТО' : 'BAND'}
+                            {language === 'ru' ? 'ЗАНЯТО (2/2)' : language === 'en' ? 'FULL (2/2)' : 'BAND (2/2)'}
                           </div>
                           <div className="py-1">
                             {occupiedSlots.map((slot) => {
@@ -850,19 +906,17 @@ export default function NewAppointmentModal({
                                 <div
                                   key={slot.time}
                                   ref={isSelected ? activeTimeSlotRef : null}
-                                  onClick={() => {
-                                    setStartTime(slot.time);
-                                    setIsTimeDropdownOpen(false);
-                                  }}
-                                  className={`px-3 py-2 text-xs flex items-center justify-between cursor-pointer transition ${
+                                  className={`px-3 py-2 text-xs flex items-center justify-between gap-2 cursor-not-allowed opacity-65 ${
                                     isSelected
-                                      ? 'bg-amber-50 dark:bg-amber-950/70 text-amber-700 dark:text-amber-300 font-bold'
-                                      : 'hover:bg-amber-50/50 dark:hover:bg-slate-700/40 text-slate-500 dark:text-slate-400'
+                                      ? 'bg-rose-50 dark:bg-rose-950/70 text-rose-700 dark:text-rose-300 font-bold'
+                                      : 'text-slate-400 dark:text-slate-500'
                                   }`}
                                 >
-                                  <span className="font-mono text-sm line-through opacity-75">{slot.time}</span>
-                                  <span className="text-xs truncate max-w-[140px] text-slate-600 dark:text-slate-300">
-                                    {slot.patientName}
+                                  <span className="font-mono text-sm line-through">{slot.time}</span>
+                                  <span className="text-[11px] truncate max-w-[145px] text-slate-500 dark:text-slate-400">
+                                    {slot.isBlocked
+                                      ? (language === 'ru' ? 'Блок' : language === 'en' ? 'Blocked' : 'Bloklangan')
+                                      : slot.patientNames.join(', ')}
                                   </span>
                                 </div>
                               );
@@ -875,11 +929,44 @@ export default function NewAppointmentModal({
                 )}
               </div>
 
-              {/* Duration (Davomiylik) — 30 min to 6 hours, 5 visible items with scroll */}
+              {/* Duration (Davomiylik) — step toggle 15m / 30m + stepped dropdown */}
               <div className="relative" ref={durationDropdownRef}>
-                <label className="block text-xs font-medium text-slate-500 dark:text-slate-400 mb-1.5">
-                  {tk('duration')}
-                </label>
+                <div className="flex items-center justify-between gap-2 mb-1.5">
+                  <label className="text-xs font-medium text-slate-500 dark:text-slate-400">
+                    {tk('duration')}
+                  </label>
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setDurationStep(15);
+                      }}
+                      className={`px-2 py-0.5 rounded-md text-[11px] font-bold border transition cursor-pointer ${
+                        durationStep === 15
+                          ? 'bg-blue-600 text-white border-blue-600 shadow-2xs'
+                          : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:border-blue-400 hover:text-blue-600 dark:hover:text-sky-400'
+                      }`}
+                    >
+                      {language === 'ru' ? '15 м.' : '15 m.'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setDurationStep(30);
+                        if (durationMinutes % 30 !== 0) {
+                          setDurationMinutes(Math.max(30, Math.round(durationMinutes / 30) * 30));
+                        }
+                      }}
+                      className={`px-2 py-0.5 rounded-md text-[11px] font-bold border transition cursor-pointer ${
+                        durationStep === 30
+                          ? 'bg-blue-600 text-white border-blue-600 shadow-2xs'
+                          : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:border-blue-400 hover:text-blue-600 dark:hover:text-sky-400'
+                      }`}
+                    >
+                      {language === 'ru' ? '30 м.' : '30 m.'}
+                    </button>
+                  </div>
+                </div>
                 <button
                   type="button"
                   onClick={() => {
@@ -892,11 +979,11 @@ export default function NewAppointmentModal({
                   <ChevronDown className="w-4 h-4 text-slate-400" />
                 </button>
 
-                {/* Duration Dropdown: 5 items visible at a time (max-h-[195px]), scrollable */}
+                {/* Duration Dropdown: 15-min or 30-min increments based on selected step */}
                 {isDurationDropdownOpen && (
                   <div className="absolute left-0 right-0 top-full mt-1.5 z-40 bg-white dark:bg-slate-800 rounded-xl shadow-2xl border border-slate-200 dark:border-slate-700 overflow-hidden animate-in fade-in zoom-in-95 duration-100">
                     <div className="max-h-[195px] overflow-y-auto divide-y divide-slate-100 dark:divide-slate-700/60">
-                      {DURATION_OPTIONS.map((opt) => {
+                      {DURATION_OPTIONS.filter((opt) => durationStep === 15 || opt.minutes % 30 === 0).map((opt) => {
                         const isSelected = opt.minutes === durationMinutes;
                         const label =
                           language === 'ru'
@@ -907,6 +994,7 @@ export default function NewAppointmentModal({
                         return (
                           <div
                             key={opt.minutes}
+                            ref={isSelected ? activeDurationRef : null}
                             onClick={() => {
                               setDurationMinutes(opt.minutes);
                               setIsDurationDropdownOpen(false);
@@ -927,6 +1015,37 @@ export default function NewAppointmentModal({
                 )}
               </div>
             </div>
+
+            {/* Overlap status notice (1/2 concurrent info or 2/2 max-limit error) */}
+            {!overlapCheck.allowed ? (
+              <div className="px-3.5 py-2.5 rounded-xl bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300 text-xs font-semibold flex items-center gap-2">
+                <AlertTriangle className="w-4 h-4 shrink-0" />
+                <span>
+                  {overlapCheck.hasBlocked
+                    ? language === 'ru'
+                      ? 'Выбранное время заблокировано для этого врача.'
+                      : language === 'en'
+                      ? 'The selected time is blocked for this doctor.'
+                      : 'Tanlangan vaqt ushbu shifokor uchun bloklangan.'
+                    : language === 'ru'
+                    ? 'На это время у врача уже записано 2 пациента (максимум 2).'
+                    : language === 'en'
+                    ? 'This doctor already has 2 overlapping appointments at this time (maximum 2).'
+                    : 'Bu shifokorda ushbu vaqtda allaqachon 2 ta qabul bor (maksimum 2 ta ruxsat etilgan).'}
+                </span>
+              </div>
+            ) : overlapCheck.maxConcurrent === 1 ? (
+              <div className="px-3.5 py-2 rounded-xl bg-sky-50 dark:bg-sky-950/40 border border-sky-200 dark:border-sky-800 text-sky-700 dark:text-sky-300 text-xs font-medium flex items-center justify-between gap-2">
+                <span>
+                  {language === 'ru'
+                    ? 'В это время уже есть 1 запись — будет добавлена 2-я параллельная запись.'
+                    : language === 'en'
+                    ? '1 appointment already exists at this time — this will be added as a 2nd concurrent booking.'
+                    : 'Bu vaqtda 1 ta qabul mavjud — 2-parallel qabul sifatida qo‘shiladi.'}
+                </span>
+                <span className="font-mono font-bold text-[11px] shrink-0">2/2</span>
+              </div>
+            ) : null}
 
             {/* Chair */}
             <div>
@@ -1088,7 +1207,8 @@ export default function NewAppointmentModal({
               </button>
               <button
                 type="submit"
-                className="px-6 py-2.5 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-sm font-bold shadow-md shadow-blue-500/25 transition active:scale-95"
+                disabled={!overlapCheck.allowed}
+                className="px-6 py-2.5 bg-blue-600 hover:bg-blue-700 disabled:bg-slate-300 disabled:text-slate-500 disabled:cursor-not-allowed dark:disabled:bg-slate-700 dark:disabled:text-slate-400 text-white rounded-xl text-sm font-bold shadow-md shadow-blue-500/25 disabled:shadow-none transition active:scale-95"
               >
                 {tk('save')}
               </button>
