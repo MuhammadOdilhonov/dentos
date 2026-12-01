@@ -34,9 +34,22 @@ export async function apiFetch(input: string, options: RequestInit = {}, report 
     if (callerSignal.aborted) { canceledByCaller = true; controller.abort(); }
     else callerSignal.addEventListener('abort', onCallerAbort);
   }
+  const method = (options.method || 'GET').toUpperCase();
+  const isSafeRead = method === 'GET' || method === 'HEAD';
+  const maxAttempts = isSafeRead ? 3 : 1;
+
   const timer = setTimeout(() => { timedOut = true; controller.abort(); }, options.body instanceof FormData ? 300000 : 30000);
   try {
-    const response = await fetch(input, { ...options, credentials: 'include', headers, signal: controller.signal });
+    let response: Response | null = null;
+    for (let attempt = 0; attempt < maxAttempts; attempt++) {
+      response = await fetch(input, { ...options, credentials: 'include', headers, signal: controller.signal });
+      if (response.status >= 502 && response.status <= 504 && attempt < maxAttempts - 1 && !canceledByCaller) {
+        await new Promise((r) => setTimeout(r, 350 * (attempt + 1)));
+        continue;
+      }
+      break;
+    }
+    if (!response) throw new ApiError('Serverga ulanish uzildi.');
     let demo = false;
     try { demo = Number(JSON.parse(localStorage.getItem('32desk_auth_user') || 'null')?.clinicId) === 1; } catch {}
     if (!response.ok && !isAuth && !demo) {

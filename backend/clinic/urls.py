@@ -8,7 +8,7 @@ from .views import (
     DentalTechnicianViewSet, PlatformSettingViewSet, ClinicTenantViewSet,
     WorkplaceViewSet, SpecialtyViewSet, BranchViewSet,
     global_search, dashboard_stats, pulse_monitor, auth_login, update_profile, serve_dental_media_sample,
-    request_login_code, verify_login_code, monthly_plan,
+    request_login_code, verify_login_code, monthly_plan, events_version,
     PatientMediaViewSet, photo_protocol, patient_media_presence, ServiceCatalogItemViewSet,
     DoctorNaryadRateViewSet, ServiceCategoryViewSet,
     excel_import_patients, excel_delete_imported_patients, excel_export_patients,
@@ -84,6 +84,7 @@ urlpatterns = [
     path('monthly-plan/', monthly_plan, name='monthly_plan'),
     path('photo-protocol/', photo_protocol, name='photo_protocol'),
     path('pulse/', pulse_monitor, name='pulse_monitor'),
+    path('events/version/', events_version, name='events_version'),
     # Telegram akkaunt ulash (real, Telethon)
     path('telegram/send-code/', telegram_auth.send_code),
     path('telegram/resend-code/', telegram_auth.resend_code),

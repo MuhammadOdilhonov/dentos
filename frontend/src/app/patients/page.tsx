@@ -2,7 +2,8 @@
 
 import React, { useState, useEffect, useMemo, useRef, useDeferredValue, Suspense } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
-import { clinicApi } from '../../lib/api';
+import { clinicApi, bustApiCache } from '../../lib/api';
+import { useRealtimeSync } from '../../lib/realtime';
 import { Patient, Appointment } from '../../lib/types';
 import { buildPatientMatcher } from '../../lib/patientSearch';
 import NewPatientModal from '../../components/NewPatientModal';
@@ -110,17 +111,23 @@ function PatientsContent() {
   };
 
   // Load data
+  const reloadPatientsData = async () => {
+    const [pts, apts] = await Promise.all([
+      clinicApi.getPatients(),
+      clinicApi.getAppointments()
+    ]);
+    setPatients(pts || []);
+    setAppointments(apts || []);
+  };
+
   useEffect(() => {
-    async function fetchData() {
-      const [pts, apts] = await Promise.all([
-        clinicApi.getPatients(),
-        clinicApi.getAppointments()
-      ]);
-      setPatients(pts || []);
-      setAppointments(apts || []);
-    }
-    fetchData();
+    void reloadPatientsData();
   }, []);
+
+  useRealtimeSync(['patients', 'appointments'], () => {
+    bustApiCache();
+    void reloadPatientsData();
+  });
 
   // Foto/rentgen/skan tabida — har bemorda media bor-yo'qligini BAZADAN olamiz
   // (brauzerga bog'liq emas, admin ham ko'radi). Kelgach yashil ptichka chiqadi.

@@ -2,7 +2,8 @@
 
 import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import Link from 'next/link';
-import { clinicApi } from '../../lib/api';
+import { clinicApi, bustApiCache } from '../../lib/api';
+import { useRealtimeSync } from '../../lib/realtime';
 import {
   Appointment,
   Employee,
@@ -74,14 +75,15 @@ export default function PulsePage() {
     }
   }, []);
 
-  // Initial fetch and auto-refresh every 15s
+  // Initial fetch + real-time sync on changes
   useEffect(() => {
     loadPulseData();
-    const interval = setInterval(() => {
-      loadPulseData();
-    }, 15000);
-    return () => clearInterval(interval);
   }, [loadPulseData]);
+
+  useRealtimeSync(['appointments', 'employees', 'finance'], () => {
+    bustApiCache();
+    void loadPulseData();
+  });
 
   const handleManualRefresh = async () => {
     setIsRefreshing(true);

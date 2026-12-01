@@ -615,8 +615,8 @@ export default function CalendarGrid({
 
   return (
     <div className="flex flex-col h-full bg-white dark:bg-slate-900 rounded-2xl shadow-sm border border-slate-200 dark:border-slate-800 overflow-hidden select-none transition-colors">
-      {/* 2.1. Taqvim Boshqaruvi (Filtrlar paneli) — z-40 ensures popovers float above sticky header & scrollable grid */}
-      <div className="p-3.5 border-b border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/90 flex flex-wrap items-center justify-between gap-3 transition-colors relative z-40">
+      {/* 2.1. Taqvim Boshqaruvi (Filtrlar paneli) — z-20 ensures popovers float above sticky header & scrollable grid, below top Header */}
+      <div className="p-3.5 border-b border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/90 flex flex-wrap items-center justify-between gap-3 transition-colors relative z-20">
         {/* Date Navigator */}
         <div className="flex items-center space-x-2">
           <div className="flex items-center bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl p-0.5 shadow-xs">

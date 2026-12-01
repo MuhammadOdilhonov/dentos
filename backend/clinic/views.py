@@ -705,7 +705,7 @@ class PatientViewSet(TenantViewSet):
 
 
 class AppointmentViewSet(TenantViewSet):
-    queryset = Appointment.objects.all().select_related('patient', 'doctor').order_by('start_time')
+    queryset = Appointment.objects.all().select_related('patient', 'doctor', 'branch').order_by('start_time')
     serializer_class = AppointmentSerializer
 
     def _prepare_appointment_data(self, request, data, instance=None):
@@ -3343,5 +3343,18 @@ def excel_export_patients(request):
         content_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
     )
     resp['Content-Disposition'] = f'attachment; filename="{fname}"'
+    return resp
+
+
+@api_view(['GET'])
+def events_version(request):
+    """Real-time version counters per clinic & topic (Redis-backed, <1ms)."""
+    from .realtime import get_versions
+    clinic_id = get_clinic_id(request)
+    if not clinic_id:
+        u = getattr(request, 'crm_principal', None)
+        clinic_id = getattr(u, 'clinic_id', None) if u else None
+    resp = Response({'clinic_id': clinic_id, 'versions': get_versions(clinic_id)})
+    resp['Cache-Control'] = 'no-store'
     return resp
 

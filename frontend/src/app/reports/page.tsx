@@ -3,7 +3,8 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { useI18n } from '../../lib/i18n';
 import { useAuth } from '../../lib/auth';
-import { clinicApi } from '../../lib/api';
+import { clinicApi, bustApiCache } from '../../lib/api';
+import { useRealtimeSync } from '../../lib/realtime';
 import {
   FinancialTransaction,
   Employee,
@@ -159,6 +160,11 @@ export default function ReportsPage() {
   useEffect(() => {
     loadAllData();
   }, []);
+
+  useRealtimeSync(['finance', 'appointments', 'patients', 'lab', 'employees'], () => {
+    bustApiCache();
+    void loadAllData();
+  });
 
   // Helper to resolve transaction branch (explicit branch -> doctor branch -> appointment branch)
   const getTxBranch = (t: FinancialTransaction): number | null => {

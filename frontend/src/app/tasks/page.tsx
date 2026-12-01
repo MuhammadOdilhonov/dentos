@@ -2,7 +2,8 @@
 
 import React, { useState, useEffect, useMemo } from 'react';
 import Link from 'next/link';
-import { clinicApi } from '../../lib/api';
+import { clinicApi, bustApiCache } from '../../lib/api';
+import { useRealtimeSync } from '../../lib/realtime';
 import { ClinicTask, Employee, Patient, Branch } from '../../lib/types';
 import { useI18n } from '../../lib/i18n';
 import { useAuth } from '../../lib/auth';
@@ -92,6 +93,11 @@ export default function TasksPage() {
   useEffect(() => {
     loadAll();
   }, [user]);
+
+  useRealtimeSync(['tasks', 'patients', 'employees'], () => {
+    bustApiCache();
+    void loadAll();
+  });
 
   // Director kirsa srazi samaradorlik ochilsin, o'rinbosar kirsa vazifa berish ochilsin
   useEffect(() => {

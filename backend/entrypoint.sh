@@ -12,4 +12,4 @@ if [ "$#" -gt 0 ]; then exec "$@"; fi
 # Telegram egasi uchun bitta jarayon kafolati).
 WORKERS="${GUNICORN_WORKERS:-1}"
 THREADS="${GUNICORN_THREADS:-8}"
-exec gunicorn core.wsgi:application --bind 0.0.0.0:8000 --workers "$WORKERS" --worker-class gthread --threads "$THREADS" --timeout 330 --graceful-timeout 30 --access-logfile - --error-logfile -
+exec gunicorn core.wsgi:application --bind 0.0.0.0:8000 --workers "$WORKERS" --worker-class gthread --threads "$THREADS" --timeout 330 --graceful-timeout 30 --keep-alive 5 --max-requests 1000 --max-requests-jitter 100 --access-logfile - --error-logfile -

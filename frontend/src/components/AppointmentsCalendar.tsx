@@ -7,7 +7,8 @@ import { PaidInvoiceModal, InvoiceItem } from './PaidInvoiceModal';
 import { ActiveCheckoutModal } from './ActiveCheckoutModal';
 import NewAppointmentModal from './NewAppointmentModal';
 import BlockTimeModal from './BlockTimeModal';
-import { clinicApi } from '../lib/api';
+import { clinicApi, bustApiCache } from '../lib/api';
+import { useRealtimeSync } from '../lib/realtime';
 import { checkDoctorOverlapLimit } from '../lib/appointmentOverlap';
 import { Employee, Patient, Appointment, AppointmentStatus, WorkplaceItem } from '../lib/types';
 import { useBranch } from '../lib/branchContext';
@@ -93,11 +94,22 @@ export default function AppointmentsCalendar() {
 
   useEffect(() => {
     loadData();
-    const interval = setInterval(() => {
-      loadData();
-    }, 8000);
-    return () => clearInterval(interval);
   }, [dateParam]);
+
+  useRealtimeSync(['appointments', 'patients', 'employees'], async (changed) => {
+    bustApiCache();
+    const tasks: Promise<void>[] = [];
+    if (changed.includes('appointments')) {
+      tasks.push(clinicApi.getAppointments().then((d) => setAppointments(d)));
+    }
+    if (changed.includes('patients')) {
+      tasks.push(clinicApi.getPatients().then((d) => setPatients(d)));
+    }
+    if (changed.includes('employees')) {
+      tasks.push(clinicApi.getEmployees().then((d) => setEmployees(d)));
+    }
+    await Promise.all(tasks);
+  });
 
   // Click an appointment card on calendar grid
   const handleSelectAppointment = (apt: Appointment, rect?: DOMRect) => {

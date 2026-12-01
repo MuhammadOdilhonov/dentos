@@ -4,7 +4,8 @@ import { naryadSplit } from '../../../lib/naryadPricing';
 import React, { useState, useEffect, useRef, useMemo } from 'react';
 import Link from 'next/link';
 import { useParams } from 'next/navigation';
-import { clinicApi, isDemoClinic } from '../../../lib/api';
+import { clinicApi, isDemoClinic, bustApiCache } from '../../../lib/api';
+import { useRealtimeSync } from '../../../lib/realtime';
 import { Patient, Employee, Appointment, ClinicTask, NaryadLogEntry, TreatmentProcedureItem, TreatmentPlanStage, TreatmentPlan, TreatmentPlanVariant, NaryadCatalogItem, DentalLabOrder } from '../../../lib/types';
 import { PaidInvoiceModal, InvoiceItem } from '../../../components/PaidInvoiceModal';
 import { ActiveCheckoutModal, CheckoutItem } from '../../../components/ActiveCheckoutModal';
@@ -1087,6 +1088,37 @@ export default function PatientDetailPage() {
     return () => { cancelled = true; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeTab, patient?.id]);
+
+  // Real-time sinxronizatsiya (bemor kartasi: balans, qabullar, to'lovlar/naryadlar, vazifalar)
+  useRealtimeSync(['patients', 'appointments', 'records', 'tasks'], async (changed) => {
+    if (!patient?.id) return;
+    bustApiCache();
+    const pid = patient.id;
+    if (changed.includes('patients')) {
+      const allPts = await clinicApi.getPatients().catch(() => null);
+      const fresh = allPts?.find((p) => p.id === pid);
+      if (fresh) {
+        setPatient(fresh);
+        setImportedOfficialBalance(Math.round(Number(fresh.balance) || 0));
+      }
+    }
+    if (changed.includes('appointments')) {
+      const apts = await clinicApi.getAppointments().catch(() => null);
+      if (apts) setPatientAppointments(apts.filter((a) => a.patient === pid));
+    }
+    if (changed.includes('records')) {
+      await clinicApi.hydratePatient(pid).catch(() => {});
+      setInvoices(clinicApi.getPatientPayments(pid) as PaymentInvoice[]);
+      setPatientTreatments(clinicApi.getPatientTreatments(pid));
+      const naryads = clinicApi.getPatientNaryads(pid);
+      naryadsRef.current = naryads;
+      setPatientNaryads(naryads);
+      setNaryadCount(naryads.length);
+    }
+    if (changed.includes('tasks')) {
+      await loadPatientTasks(pid).catch(() => {});
+    }
+  }, Boolean(patient?.id));
 
   // Yangi xabar kelganda chatni pastga suradi (real-time his)
   const tgScrollRef = useRef<HTMLDivElement | null>(null);

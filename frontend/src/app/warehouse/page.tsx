@@ -1,7 +1,8 @@
 'use client';
 
 import React, { useState, useEffect } from 'react';
-import { clinicApi } from '../../lib/api';
+import { clinicApi, bustApiCache } from '../../lib/api';
+import { useRealtimeSync } from '../../lib/realtime';
 import { WarehouseItem } from '../../lib/types';
 import { useI18n } from '../../lib/i18n';
 import { useAuth } from '../../lib/auth';
@@ -72,6 +73,11 @@ export default function WarehousePage() {
   useEffect(() => {
     loadWarehouse();
   }, []);
+
+  useRealtimeSync(['warehouse'], () => {
+    bustApiCache();
+    void loadWarehouse();
+  });
 
   const defaultFormBranch = () =>
     isDeputyAssigned ? Number(user?.branchId) : (branchFilter ?? (currentBranchId != null ? Number(currentBranchId) : null));

@@ -106,7 +106,7 @@ export default function Header({ onOpenNewPatient, onSelectToday }: HeaderProps)
   ];
 
   return (
-    <header className="h-14 bg-white dark:bg-[#0F172A] border-b border-slate-200 dark:border-slate-800 px-4 sm:px-5 flex items-center justify-between shadow-xs z-40 relative select-none transition-colors duration-200">
+    <header className="h-14 bg-white dark:bg-[#0F172A] border-b border-slate-200 dark:border-slate-800 px-4 sm:px-5 flex items-center justify-between shadow-xs z-[45] relative select-none transition-colors duration-200">
       <div className="flex items-center gap-3 sm:gap-4">
         {/* 1. Global Search (Поиск) */}
         <div className="relative w-56 sm:w-72" ref={searchRef}>

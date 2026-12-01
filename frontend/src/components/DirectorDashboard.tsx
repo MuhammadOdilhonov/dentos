@@ -3,7 +3,8 @@
 import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import Link from 'next/link';
 import { useI18n } from '../lib/i18n';
-import { clinicApi } from '../lib/api';
+import { clinicApi, bustApiCache } from '../lib/api';
+import { useRealtimeSync } from '../lib/realtime';
 import { useBranch } from '../lib/branchContext';
 import {
   Employee,
@@ -405,6 +406,11 @@ export default function DirectorDashboard() {
     window.addEventListener('storage', handleStorage);
     return () => window.removeEventListener('storage', handleStorage);
   }, [loadDashboardData]);
+
+  useRealtimeSync(['appointments', 'patients', 'finance', 'tasks', 'lab', 'warehouse', 'employees'], () => {
+    bustApiCache();
+    void loadDashboardData();
+  });
 
   // Robust Date Parser
   const parseDateSafe = (dStr: string | undefined): Date | null => {

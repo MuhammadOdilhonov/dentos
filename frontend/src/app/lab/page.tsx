@@ -2,7 +2,8 @@
 
 import React, { useState, useEffect, useMemo } from 'react';
 import Link from 'next/link';
-import { clinicApi } from '../../lib/api';
+import { clinicApi, bustApiCache } from '../../lib/api';
+import { useRealtimeSync } from '../../lib/realtime';
 import { DentalLabOrder, Employee, Patient, DentalTechnician, Branch } from '../../lib/types';
 import LabOrderFullModal, { LAB_STATUS_CHAIN, getStatusBadge } from '../../components/LabOrderFullModal';
 import { useI18n } from '../../lib/i18n';
@@ -184,6 +185,11 @@ export default function DentalLabPage() {
   useEffect(() => {
     loadData();
   }, [user?.clinicId]);
+
+  useRealtimeSync(['lab', 'patients', 'employees'], () => {
+    bustApiCache();
+    void loadData();
+  });
 
   const formatLocalDate = (d: Date) => {
     const y = d.getFullYear();
