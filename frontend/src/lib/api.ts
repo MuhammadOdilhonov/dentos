@@ -969,11 +969,33 @@ export const clinicApi = {
     }
   },
 
-  async updatePatientBalance(patientId: number, delta: number): Promise<void> {
-    if (demoBlocked()) return;
+  async updatePatientBalance(patientId: number, delta: number): Promise<number | null> {
+    if (demoBlocked()) return null;
     bustApiCache();
     const cid = getActiveClinicId();
     const numDelta = Math.round(Number(delta) || 0);
+    let backendBalance: number | null = null;
+    if (numDelta !== 0) {
+      try {
+        const res = await apiFetch(`${API_BASE}/patients/${patientId}/adjust-balance/`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            ...(cid ? { 'X-Clinic-ID': String(cid) } : {})
+          },
+          body: JSON.stringify({ delta: numDelta })
+        });
+        if (res.ok) {
+          const data = await res.json();
+          if (typeof data?.balance === 'number') {
+            backendBalance = Math.round(data.balance);
+          }
+        }
+      } catch (e) {
+        if (e instanceof ApiError && !isDemoClinic()) throw e;
+        console.warn('Backend adjust-balance failed:', e);
+      }
+    }
     if (typeof window !== 'undefined') {
       try {
         const storageKey = getClinicStorageKey('32desk_custom_patients', cid);
@@ -981,7 +1003,9 @@ export const clinicApi = {
         let customPatients: Patient[] = stored ? JSON.parse(stored) : [];
         const found = customPatients.find((p) => p.id === patientId);
         if (found) {
-          found.balance = Math.round(Number(found.balance) || 0) + numDelta;
+          found.balance = backendBalance !== null
+            ? backendBalance
+            : Math.round(Number(found.balance) || 0) + numDelta;
         } else {
           const original = (cid === 1) ? mockPatients.find((p) => p.id === patientId) : null;
           if (original) {
@@ -1000,6 +1024,7 @@ export const clinicApi = {
         pat.balance = Math.round(Number(pat.balance) || 0) + numDelta;
       }
     }
+    return backendBalance;
   },
 
   async updateAppointment(id: number, data: Partial<Appointment>): Promise<Appointment | null> {

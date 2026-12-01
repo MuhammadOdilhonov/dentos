@@ -206,6 +206,11 @@ export default function AppointmentsCalendar() {
         operator: data.closedBy || selectedAppointment.doctor_name || '',
         operator_role: data.closedByRole || '',
         target: data.debtAmount > 0 ? 'debt' : 'balance',
+        source: 'zapis' as const,
+        appointment_id: selectedAppointment.id,
+        balance_applied: data.balanceApplied || 0,
+        debt_amount: data.debtAmount || 0,
+        items: data.items.map(it => ({ name: it.name, doctor: it.doctor, quantity: it.quantity, price: it.price, total: it.price * it.quantity })),
         description: data.items.map(i => `${i.name} (${i.quantity}x)`).join(', ')
       };
       clinicApi.savePatientPayments(patientId, [newPayment, ...existingPayments]);

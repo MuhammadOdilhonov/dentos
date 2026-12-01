@@ -75,7 +75,7 @@ export default function ReportsPage() {
   const [period, setPeriod] = useState<'all' | 'today' | 'yesterday' | 'week' | 'month' | 'year'>('month');
   const [activeReportTab, setActiveReportTab] = useState<'transactions' | 'doctors' | 'technicians' | 'expenses' | 'branches'>('transactions');
   const [searchQuery, setSearchQuery] = useState('');
-  const [filterType, setFilterType] = useState<'all' | 'income' | 'expense'>('all');
+  const [filterType, setFilterType] = useState<'all' | 'income' | 'expense' | 'refund' | 'discount'>('all');
   const [filterRegister, setFilterRegister] = useState<string>('all');
 
   // Modal forms state
@@ -271,8 +271,14 @@ export default function ReportsPage() {
     let bankIncome = 0;
     let bankExpense = 0;
 
+    let totalDiscount = 0;
+    let discountCount = 0;
+    let totalRefund = 0;
+    let refundCount = 0;
+
     filteredTransactionsByPeriod.forEach(t => {
       const amt = Number(t.amount) || 0;
+      const disc = Number(t.discount_amount) || 0;
       const reg = t.cash_register || (
         t.payment_method?.toLowerCase().includes('перевод') || t.payment_method?.toLowerCase().includes('счет') || t.payment_method?.toLowerCase().includes('bank') ? 'bank_transfer' :
         t.payment_method?.toLowerCase().includes('click') || t.payment_method?.toLowerCase().includes('payme') ? 'online' :
@@ -282,12 +288,20 @@ export default function ReportsPage() {
 
       if (t.type === 'income') {
         totalIncome += amt;
+        if (disc > 0) {
+          totalDiscount += disc;
+          discountCount += 1;
+        }
         if (reg === 'cash') cashIncome += amt;
         else if (reg === 'terminal') terminalIncome += amt;
         else if (reg === 'online') onlineIncome += amt;
         else if (reg === 'bank_transfer') bankIncome += amt;
       } else {
         totalExpense += amt;
+        if (t.category === 'Возврат оплаты' || (t.notes || '').toLowerCase().includes("qaytarilgan to'lov") || (t.notes || '').toLowerCase().includes('qaytarilgan to‘lov')) {
+          totalRefund += amt;
+          refundCount += 1;
+        }
         if (reg === 'cash') cashExpense += amt;
         else if (reg === 'terminal') terminalExpense += amt;
         else if (reg === 'online') onlineExpense += amt;
@@ -312,7 +326,11 @@ export default function ReportsPage() {
       terminalBalance,
       onlineBalance,
       bankBalance,
-      totalPatientDebt
+      totalPatientDebt,
+      totalDiscount,
+      discountCount,
+      totalRefund,
+      refundCount,
     };
   }, [filteredTransactionsByPeriod, patients]);
 
@@ -432,7 +450,13 @@ export default function ReportsPage() {
       }
 
       // Type filter
-      if (filterType !== 'all' && t.type !== filterType) return false;
+      if (filterType === 'income' && t.type !== 'income') return false;
+      if (filterType === 'expense' && t.type !== 'expense') return false;
+      if (filterType === 'refund') {
+        const isRefund = t.type === 'expense' && (t.category === 'Возврат оплаты' || (t.notes || '').toLowerCase().includes("qaytarilgan to'lov") || (t.notes || '').toLowerCase().includes('qaytarilgan to‘lov'));
+        if (!isRefund) return false;
+      }
+      if (filterType === 'discount' && (Number(t.discount_amount) || 0) <= 0) return false;
 
       // Register filter
       if (filterRegister !== 'all') {
@@ -939,7 +963,7 @@ export default function ReportsPage() {
               </div>
 
               {/* Type filter */}
-              <div className="flex items-center bg-slate-100 dark:bg-slate-800 p-1 rounded-2xl text-xs font-bold">
+              <div className="flex flex-wrap items-center bg-slate-100 dark:bg-slate-800 p-1 rounded-2xl text-xs font-bold gap-0.5">
                 <button
                   type="button"
                   onClick={() => setFilterType('all')}
@@ -961,6 +985,20 @@ export default function ReportsPage() {
                 >
                   {tr('reports.expenses')}
                 </button>
+                <button
+                  type="button"
+                  onClick={() => setFilterType('refund')}
+                  className={`px-3 py-1.5 rounded-xl transition ${filterType === 'refund' ? 'bg-amber-600 text-white shadow-xs' : 'text-slate-600 dark:text-slate-400'}`}
+                >
+                  Qaytarilgan ({financialSummary.refundCount})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setFilterType('discount')}
+                  className={`px-3 py-1.5 rounded-xl transition ${filterType === 'discount' ? 'bg-teal-600 text-white shadow-xs' : 'text-slate-600 dark:text-slate-400'}`}
+                >
+                  Chegirmali ({financialSummary.discountCount})
+                </button>
               </div>
 
               {/* Register filter */}
@@ -977,9 +1015,25 @@ export default function ReportsPage() {
               </select>
             </div>
 
-            <span className="text-xs font-bold text-slate-400">
-              {displayTransactions.length} {tr('reports.operations')}
-            </span>
+            <div className="flex flex-wrap items-center gap-2 text-xs font-bold">
+              <button
+                type="button"
+                onClick={() => setFilterType(filterType === 'discount' ? 'all' : 'discount')}
+                className="px-3 py-1.5 rounded-xl bg-teal-50 dark:bg-teal-950/40 border border-teal-200 dark:border-teal-800/60 text-teal-700 dark:text-teal-300 hover:bg-teal-100 transition"
+              >
+                Chegirma (skidka): {financialSummary.totalDiscount.toLocaleString()} so‘m ({financialSummary.discountCount} ta)
+              </button>
+              <button
+                type="button"
+                onClick={() => setFilterType(filterType === 'refund' ? 'all' : 'refund')}
+                className="px-3 py-1.5 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/60 text-amber-700 dark:text-amber-300 hover:bg-amber-100 transition"
+              >
+                Qaytarilgan: {financialSummary.totalRefund.toLocaleString()} so‘m ({financialSummary.refundCount} ta)
+              </button>
+              <span className="text-slate-400 ml-1">
+                {displayTransactions.length} {tr('reports.operations')}
+              </span>
+            </div>
           </div>
 
           {/* Table Container */}
@@ -1031,6 +1085,11 @@ export default function ReportsPage() {
                             <span className={isInc ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'}>
                               {isInc ? '+' : '-'}{Number(tx.amount).toLocaleString()} so‘m
                             </span>
+                            {(Number(tx.discount_amount) || 0) > 0 && (
+                              <div className="text-[10px] font-bold text-teal-600 dark:text-teal-400 mt-0.5">
+                                Chegirma: −{Number(tx.discount_amount).toLocaleString()} so‘m
+                              </div>
+                            )}
                           </td>
                           <td className="p-3.5 max-w-[220px]">
                             <p className="font-bold text-slate-900 dark:text-white truncate">{tx.category}</p>

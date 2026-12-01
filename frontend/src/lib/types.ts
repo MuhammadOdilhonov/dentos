@@ -398,6 +398,7 @@ export interface FinancialTransaction {
   technician?: number;
   technician_name?: string;
   amount: number;
+  discount_amount?: number;
   type: 'income' | 'expense';
   category: string;
   is_prepayment?: boolean;

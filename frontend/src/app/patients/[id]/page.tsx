@@ -73,6 +73,7 @@ import {
   Check,
   PhoneCall,
   RotateCw,
+  RotateCcw,
   ZoomIn,
   ZoomOut,
   Sun,
@@ -157,6 +158,17 @@ interface PaymentInvoice {
   items?: InvoiceItem[]; // urilgan naryad qatorlari — schetda aynan shular ko'rsatiladi
   branch_id?: number | null;
   branch_name?: string | null;
+  source?: 'debt' | 'balance' | 'karzinka' | 'karzinka_debt' | 'zapis' | 'naryad';
+  appointment_id?: number;
+  balance_applied?: number;
+  debt_amount?: number;
+  paid_amount?: number;
+  finance_tx_id?: number;
+  is_prior_payment?: boolean;
+  naryad_ids?: number[];
+  reversed_by?: string;
+  reversed_at?: string;
+  reverse_reason?: string;
 }
 
 interface CommunicationLog {
@@ -210,6 +222,16 @@ export default function PatientDetailPage() {
   const { currentBranch, currentBranchId, branches } = useBranch();
   const isAdmin = user?.role === 'admin';
   const isDirector = user?.role === 'director' || user?.role === 'superadmin' || user?.role === 'deputy_director';
+  const canReversePayment = ['kassa', 'deputy_director', 'director', 'superadmin'].includes(user?.role || '');
+  const formatSpaceNumber = (val: string | number): string => {
+    const digits = String(val ?? '').replace(/\D/g, '');
+    if (!digits) return '';
+    return digits.replace(/\B(?=(\d{3})+(?!\d))/g, ' ');
+  };
+  const parseSpaceNumber = (val: string | number): number => {
+    const digits = String(val ?? '').replace(/\D/g, '');
+    return digits ? Number(digits) : 0;
+  };
   const params = useParams();
   const patientId = params?.id ? Number(params.id) : 1;
 
@@ -476,10 +498,20 @@ export default function PatientDetailPage() {
   const [selectedAptModal, setSelectedAptModal] = useState<Appointment | null>(null);
   // Treatment (Лечение) detail modal — the completed record clicked open.
   const [treatmentModalApt, setTreatmentModalApt] = useState<Appointment | null>(null);
-  const [newPaymentAmount, setNewPaymentAmount] = useState('500000');
+  const [newPaymentAmount, setNewPaymentAmount] = useState('');
   const [newPaymentMethod, setNewPaymentMethod] = useState('Наличные');
   const [newPaymentDiscount, setNewPaymentDiscount] = useState('0'); // chegirma (so'm)
   const [newPaymentTarget, setNewPaymentTarget] = useState<'debt' | 'balance'>('debt');
+  const [reverseTarget, setReverseTarget] = useState<PayRow | null>(null);
+  const [reverseReason, setReverseReason] = useState('');
+  const [isReversingPayment, setIsReversingPayment] = useState(false);
+
+  useEffect(() => {
+    if (!isAddPaymentModalOpen) return;
+    const bal = Math.round(Number(patient?.balance) || 0);
+    setNewPaymentAmount(bal < 0 ? String(-bal) : '');
+    setNewPaymentDiscount('0');
+  }, [isAddPaymentModalOpen, patient?.balance]);
 
   // Tab: Связь (Screenshot 2: SMS, Telegram, WhatsApp, Bot, Calls)
   const [commsFilter, setCommsFilter] = useState<'all' | 'scheduled' | 'calls' | 'sms' | 'telegram' | 'whatsapp'>('all');
@@ -2110,6 +2142,17 @@ export default function PatientDetailPage() {
     items?: InvoiceItem[];
     branch_id?: number | null;
     branch_name?: string | null;
+    source?: 'debt' | 'balance' | 'karzinka' | 'karzinka_debt' | 'zapis' | 'naryad';
+    appointment_id?: number;
+    balance_applied?: number;
+    debt_amount?: number;
+    paid_amount?: number;
+    finance_tx_id?: number;
+    is_prior_payment?: boolean;
+    naryad_ids?: number[];
+    reversed_by?: string;
+    reversed_at?: string;
+    reverse_reason?: string;
   };
   const appointmentBillRows: PayRow[] = patientAppointments
     .filter((a) => Number(a.price) > 0)
@@ -2176,6 +2219,17 @@ export default function PatientDetailPage() {
     discount: inv.discount,
     branch_id: inv.branch_id,
     branch_name: inv.branch_name,
+    source: inv.source,
+    appointment_id: inv.appointment_id,
+    balance_applied: inv.balance_applied,
+    debt_amount: inv.debt_amount,
+    paid_amount: inv.paid_amount,
+    finance_tx_id: inv.finance_tx_id,
+    is_prior_payment: inv.is_prior_payment || inv.method === 'Oldin olingan',
+    naryad_ids: inv.naryad_ids,
+    reversed_by: inv.reversed_by,
+    reversed_at: inv.reversed_at,
+    reverse_reason: inv.reverse_reason,
     description: inv.description || (inv.target === 'debt' ? (tr('patientd.ga')) : (tr('patientd.k3')))
   }));
   const allPayRows: PayRow[] = [...billRows, ...paymentRows].sort((x, y) => y.ts - x.ts);
@@ -2210,9 +2264,9 @@ export default function PatientDetailPage() {
     return true;
   });
   const payKpi = {
-    income: allPayRows.reduce((s, i) => s + i.paid, 0),
+    income: allPayRows.filter((i) => i.st !== 'cancelled').reduce((s, i) => s + i.paid, 0),
     cost: billRows.filter((i) => i.st !== 'cancelled').reduce((s, i) => s + i.total, 0),
-    discounts: invoices.reduce((s, i) => s + (Number(i.discount) || 0), 0)
+    discounts: invoices.filter((i) => i.status !== 'Отменен').reduce((s, i) => s + (Number(i.discount) || 0), 0)
   };
   // Translate a date-period value for the Оплаты date dropdown.
   const datePeriodLabel = (p: string) => {
@@ -2740,7 +2794,7 @@ export default function PatientDetailPage() {
   const handleAddPayment = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!patient) return;
-    const amount = Math.max(0, Math.round(Number(newPaymentAmount) || 0));
+    const amount = Math.max(0, Math.round(parseSpaceNumber(newPaymentAmount)));
     if (amount <= 0) {
       alert(tr('patientd.k5'));
       return;
@@ -2752,11 +2806,12 @@ export default function PatientDetailPage() {
     const curBal = Math.round(Number(patient.balance) || 0);
     const target: 'debt' | 'balance' = curBal < 0 ? 'debt' : 'balance';
     // Chegirma FAQAT qarzga tegishli (qarzni kamaytiradi). Balansga to'lovda chegirma yo'q.
-    const discount = target === 'debt' ? Math.max(0, Math.round(Number(newPaymentDiscount) || 0)) : 0;
+    const discount = target === 'debt' ? Math.max(0, Math.round(parseSpaceNumber(newPaymentDiscount))) : 0;
     // Chegirma ham qarzni kamaytiradi (kechiriladi) → balansga amount + discount qo'shiladi.
     // Masalan: qarz 500000, to'lov 300000 → balans -200000 (qarz 200000 qoladi).
     // Agar to'lov + chegirma qarzdan ko'p bo'lsa — ortig'i balansga (+) o'tadi.
     const balanceDelta = amount + discount;
+    const isPriorPayment = newPaymentMethod === 'Oldin olingan';
     let desc =
       target === 'debt'
         ? (tr('patientd.k6'))
@@ -2766,6 +2821,36 @@ export default function PatientDetailPage() {
     }
 
     const branchObj = branches.find((b) => b.id === (newPaymentBranchId || currentBranchId));
+    const resolvedBranchId = branchObj?.id || currentBranchId || null;
+
+    let financeTxId: number | undefined;
+    if (!isPriorPayment && amount > 0) {
+      const cashReg =
+        newPaymentMethod === 'Карта' ? 'terminal' :
+        newPaymentMethod === 'Перевод' ? 'bank_transfer' :
+        newPaymentMethod === 'Payme / Click' ? 'online' : 'cash';
+      try {
+        const createdTx = await clinicApi.createTransaction({
+          patient: targetPatientId,
+          patient_name: patient.full_name,
+          branch: resolvedBranchId ?? undefined,
+          amount,
+          discount_amount: discount,
+          type: 'income',
+          category: target === 'debt' ? 'Погашение долга' : 'Аванс / Пополнение баланса',
+          is_prepayment: target === 'balance',
+          payment_method: newPaymentMethod,
+          cash_register: cashReg,
+          operator_name: user?.name || CURRENT_OPERATOR,
+          date: now.toISOString().replace('T', ' ').substring(0, 16),
+          notes: desc,
+        });
+        if (createdTx?.id) financeTxId = createdTx.id;
+      } catch (err) {
+        console.warn('Finance transaction create skipped:', err);
+      }
+    }
+
     const newInv: PaymentInvoice = {
       id: now.getTime(),
       date: now.toLocaleDateString(language === 'uz' ? 'uz-UZ' : language === 'en' ? 'en-US' : 'ru-RU', {
@@ -2779,21 +2864,162 @@ export default function PatientDetailPage() {
       paid: amount,
       total: amount,
       method: newPaymentMethod,
-      operator: CURRENT_OPERATOR,
+      operator: user?.name || CURRENT_OPERATOR,
+      operator_role: user?.role || '',
       target: target,
+      source: target,
+      is_prior_payment: isPriorPayment,
+      finance_tx_id: financeTxId,
       description: desc,
       discount: discount || undefined,
-      branch_id: branchObj?.id || currentBranchId || null,
+      branch_id: resolvedBranchId,
       branch_name: branchObj?.name || currentBranch?.name || null
     };
     const nextInvoices = [newInv, ...invoices];
     setInvoices(nextInvoices);
     clinicApi.savePatientPayments(targetPatientId, nextInvoices);
-    await clinicApi.updatePatientBalance(targetPatientId, balanceDelta);
-    setPatient((prev) => (prev ? { ...prev, balance: Math.round(Number(prev.balance) || 0) + balanceDelta } : null));
+    const updatedBal = await clinicApi.updatePatientBalance(targetPatientId, balanceDelta);
+    const nextBal = updatedBal !== null ? updatedBal : Math.round(Number(patient.balance) || 0) + balanceDelta;
+    setPatient((prev) => (prev ? { ...prev, balance: nextBal } : null));
+    setImportedOfficialBalance(nextBal);
     setNewPaymentDiscount('0');
     setPaymentSubTab('Все');
     setIsAddPaymentModalOpen(false);
+  };
+
+  const getPaymentOrigin = (row: { source?: PaymentInvoice['source']; items?: InvoiceItem[]; appointment_id?: number; target?: 'debt' | 'balance' }): NonNullable<PaymentInvoice['source']> => {
+    if (row.source) return row.source;
+    if (row.items && row.items.length > 0) return 'karzinka';
+    if (row.appointment_id) return 'zapis';
+    return row.target === 'debt' ? 'debt' : 'balance';
+  };
+
+  const handleReversePayment = async () => {
+    if (!patient || !reverseTarget || !canReversePayment || isReversingPayment) return;
+    const orig = invoices.find((i) => i.id === reverseTarget.id);
+    if (!orig || orig.status === 'Отменен') {
+      setReverseTarget(null);
+      return;
+    }
+    setIsReversingPayment(true);
+    try {
+      const origin = getPaymentOrigin(orig);
+      const pId = patient.id;
+      let balanceDelta = 0;
+
+      if (origin === 'karzinka') {
+        if (orig.items && orig.items.length > 0) {
+          const nowTs = Date.now();
+          const restored = orig.items.map((it, idx) => ({
+            id: nowTs + idx,
+            title: it.name,
+            name: it.name,
+            unitPrice: it.price,
+            doctor: it.doctor || '',
+            date: 'Qaytarilgan',
+            price: it.total || it.price * it.quantity,
+            isDebt: false,
+            quantity: it.quantity,
+            teeth: [] as string[],
+          }));
+          const nextNaryads = [...restored, ...patientNaryads];
+          naryadsRef.current = nextNaryads;
+          setPatientNaryads(nextNaryads);
+          clinicApi.savePatientNaryads(pId, nextNaryads);
+          setNaryadCount(nextNaryads.length);
+        }
+        if ((orig.balance_applied || 0) > 0) balanceDelta += orig.balance_applied || 0;
+        if ((orig.debt_amount || 0) > 0) balanceDelta += orig.debt_amount || 0;
+        if (orig.appointment_id) {
+          await clinicApi.updateAppointmentStatus(orig.appointment_id, 'waiting_bill').catch(() => {});
+          setPatientAppointments((prev) =>
+            prev.map((a) => (a.id === orig.appointment_id ? { ...a, status: 'waiting_bill' } : a))
+          );
+        }
+      } else if (origin === 'karzinka_debt') {
+        const idSet = new Set(orig.naryad_ids || []);
+        const nextNaryads = patientNaryads.map((n) => (idSet.has(n.id) ? { ...n, isDebt: true } : n));
+        naryadsRef.current = nextNaryads;
+        setPatientNaryads(nextNaryads);
+        clinicApi.savePatientNaryads(pId, nextNaryads);
+        balanceDelta -= orig.paid;
+      } else if (origin === 'zapis') {
+        if (orig.appointment_id) {
+          const apt = patientAppointments.find((a) => a.id === orig.appointment_id);
+          if (apt) {
+            const revertedPaid = Math.max(0, (Number(apt.paid_amount) || 0) - orig.paid);
+            const revertedStatus = apt.status === 'completed' ? 'waiting_bill' : apt.status;
+            await clinicApi.updateAppointment(orig.appointment_id, {
+              paid_amount: revertedPaid,
+              status: revertedStatus as Appointment['status'],
+            }).catch(() => {});
+            setPatientAppointments((prev) =>
+              prev.map((a) =>
+                a.id === orig.appointment_id
+                  ? { ...a, paid_amount: revertedPaid, status: revertedStatus as Appointment['status'] }
+                  : a
+              )
+            );
+          }
+        }
+        if ((orig.balance_applied || 0) > 0) balanceDelta += orig.balance_applied || 0;
+        balanceDelta -= orig.paid;
+      } else {
+        // 'debt' | 'balance' | 'naryad'
+        balanceDelta -= orig.paid + (orig.discount || 0);
+      }
+
+      if (balanceDelta !== 0) {
+        const updatedBal = await clinicApi.updatePatientBalance(pId, balanceDelta);
+        const nextBal = updatedBal !== null ? updatedBal : Math.round(Number(patient.balance) || 0) + balanceDelta;
+        setPatient((prev) => (prev ? { ...prev, balance: nextBal } : null));
+        setImportedOfficialBalance(nextBal);
+      }
+
+      if (!orig.is_prior_payment && orig.method !== 'Oldin olingan' && orig.paid > 0) {
+        const cashReg =
+          orig.method === 'Карта' ? 'terminal' :
+          orig.method === 'Перевод' ? 'bank_transfer' :
+          orig.method === 'Payme / Click' ? 'online' : 'cash';
+        await clinicApi.createTransaction({
+          patient: pId,
+          patient_name: patient.full_name,
+          branch: orig.branch_id ?? currentBranchId ?? undefined,
+          amount: orig.paid,
+          discount_amount: orig.discount || 0,
+          type: 'expense',
+          category: 'Возврат оплаты',
+          payment_method: orig.method || 'Наличные',
+          cash_register: cashReg,
+          operator_name: user?.name || CURRENT_OPERATOR,
+          date: new Date().toISOString().replace('T', ' ').substring(0, 16),
+          notes: reverseReason.trim()
+            ? `Qaytarilgan to'lov: ${reverseReason.trim()}`
+            : `Qaytarilgan to'lov (#${orig.id})`,
+        }).catch(() => {});
+      }
+
+      const revAt = new Date().toLocaleString(language === 'uz' ? 'uz-UZ' : language === 'en' ? 'en-US' : 'ru-RU', {
+        day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit',
+      });
+      const nextInvoices: PaymentInvoice[] = invoices.map((i) =>
+        i.id === orig.id
+          ? {
+              ...i,
+              status: 'Отменен',
+              reversed_by: user?.name || CURRENT_OPERATOR,
+              reversed_at: revAt,
+              reverse_reason: reverseReason.trim() || undefined,
+            }
+          : i
+      );
+      setInvoices(nextInvoices);
+      clinicApi.savePatientPayments(pId, nextInvoices);
+      setReverseTarget(null);
+      setReverseReason('');
+    } finally {
+      setIsReversingPayment(false);
+    }
   };
 
   // Save handler for the full 32desk-style NaryadModal (cart of services)
@@ -2968,15 +3194,29 @@ export default function PatientDetailPage() {
     const debtItems = patientNaryads.filter((n) => n.isDebt);
     const totalDebt = debtItems.reduce((s, n) => s + n.price, 0);
     if (totalDebt <= 0) return;
-    await clinicApi.updatePatientBalance(patient.id, totalDebt);
-    setPatient((prev) => (prev ? { ...prev, balance: prev.balance + totalDebt } : null));
+    const updatedBal = await clinicApi.updatePatientBalance(patient.id, totalDebt);
+    const nextBal = updatedBal !== null ? updatedBal : Math.round(Number(patient.balance) || 0) + totalDebt;
+    setPatient((prev) => (prev ? { ...prev, balance: nextBal } : null));
+    setImportedOfficialBalance(nextBal);
     const paidList = patientNaryads.map((n) => (n.isDebt ? { ...n, isDebt: false } : n));
     setPatientNaryads(paidList);
     clinicApi.savePatientNaryads(patient.id, paidList);
-    setInvoices((prev) => [
-      { id: Date.now(), date: '08 сентября', status: 'Оплачен', paid: totalDebt, total: totalDebt },
-      ...prev
-    ]);
+    const nextInvoices: PaymentInvoice[] = [
+      {
+        id: Date.now(),
+        date: new Date().toLocaleDateString(language === 'uz' ? 'uz-UZ' : language === 'en' ? 'en-US' : 'ru-RU', { day: 'numeric', month: 'long' }),
+        status: 'Оплачен',
+        paid: totalDebt,
+        total: totalDebt,
+        source: 'karzinka_debt',
+        naryad_ids: debtItems.map((n) => n.id),
+        operator: user?.name || CURRENT_OPERATOR,
+        operator_role: user?.role || '',
+      },
+      ...invoices,
+    ];
+    setInvoices(nextInvoices);
+    clinicApi.savePatientPayments(patient.id, nextInvoices);
   };
 
   // Checkout finished (from the ActiveCheckoutModal) — record payment into Оплаты,
@@ -2995,6 +3235,7 @@ export default function PatientDetailPage() {
     closedByRole?: string;
   }) => {
     const paymentDate = new Date().toLocaleDateString('ru-RU', { day: 'numeric', month: 'long' });
+    const activeApt = patient ? patientAppointments.find((a) => a.status !== 'completed' && a.status !== 'cancelled') : undefined;
     const newInvoice: PaymentInvoice = {
       id: Date.now(),
       date: paymentDate,
@@ -3005,6 +3246,11 @@ export default function PatientDetailPage() {
       operator: data.closedBy || data.doctorName || '',
       operator_role: data.closedByRole || '',
       target: data.isDebt ? 'debt' : 'balance',
+      source: 'karzinka',
+      appointment_id: activeApt?.id,
+      balance_applied: data.balanceApplied || 0,
+      debt_amount: data.debtAmount || 0,
+      paid_amount: data.paidAmount ?? (data.isDebt ? 0 : data.finalTotal),
       description: data.items.map((i) => `${i.name} (${i.quantity}x)`).join(', '),
       // Urilgan naryad qatorlarini saqlaymiz — keyin schetda AYNAN shular ko'rsatiladi (soxta emas)
       items: data.items.map((it) => ({ name: it.name, doctor: it.doctor, quantity: it.quantity, price: it.price, total: it.price * it.quantity }))
@@ -3016,7 +3262,6 @@ export default function PatientDetailPage() {
 
     if (patient) {
       // 1. Close active appointment for this patient in Zapis/Calendar
-      const activeApt = patientAppointments.find((a) => a.status !== 'completed' && a.status !== 'cancelled');
       if (activeApt) {
         clinicApi.updateAppointmentStatus(activeApt.id, data.isDebt ? 'debt' : 'completed').catch(() => {});
         setPatientAppointments((prev) =>
@@ -5428,11 +5673,12 @@ export default function PatientDetailPage() {
                   <th className="py-2.5 px-3">{tk('status')}</th>
                   <th className="py-2.5 px-3 text-right">{tr('patientd.paidTh')}</th>
                   <th className="py-2.5 px-3 text-right">{tr('patientd.totalSumTh')}</th>
+                  {canReversePayment && <th className="py-2.5 px-3 text-right"></th>}
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 dark:divide-slate-800 text-xs">
                 {filteredInvoices.length === 0 ? (
-                  <tr><td colSpan={8} className="py-10 text-center text-slate-400">{tk('nothing_yet')}</td></tr>
+                  <tr><td colSpan={canReversePayment ? 9 : 8} className="py-10 text-center text-slate-400">{tk('nothing_yet')}</td></tr>
                 ) : (
                   filteredInvoices.map((inv) => (
                   <tr key={inv.id} className="hover:bg-slate-50/60 dark:hover:bg-slate-800/40 transition">
@@ -5452,6 +5698,11 @@ export default function PatientDetailPage() {
                       <span className="font-bold text-slate-900 dark:text-white block">{inv.description || (inv.kind === 'payment' ? (tr('patientd.k103')) : (tr('patientd.k104')))}</span>
                       <div className="flex items-center gap-2 flex-wrap">
                         <span className="text-[10px] text-slate-400">{inv.kind === 'payment' ? (inv.target === 'debt' ? (tr('patientd.k105')) : (tr('patientd.k106'))) : (tr('patientd.k107'))}</span>
+                        {(inv.discount || 0) > 0 && (
+                          <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 text-[10px] font-bold">
+                            {tr('patientd.discount')}: −{Number(inv.discount).toLocaleString('ru-RU')} {tk('uzs')}
+                          </span>
+                        )}
                         {(inv.branch_name || (inv.branch_id && branches.find((b) => b.id === inv.branch_id)?.name)) && (
                           <span className="inline-flex items-center gap-1 text-[9px] px-1.5 py-0.2 rounded bg-blue-50 dark:bg-blue-950/60 border border-blue-200 dark:border-blue-800 text-blue-700 dark:text-sky-300 font-semibold">
                             <Building2 className="w-2.5 h-2.5" />
@@ -5478,11 +5729,33 @@ export default function PatientDetailPage() {
                     <td className="py-3 px-3">
                       <span
                         className={`px-2.5 py-0.5 rounded-full text-[10px] font-bold text-white ${
-                          inv.st === 'paid' ? 'bg-emerald-500' : inv.st === 'cancelled' ? 'bg-slate-500' : inv.st === 'partial' ? 'bg-amber-500' : 'bg-rose-500'
+                          inv.st === 'cancelled'
+                            ? 'bg-slate-500'
+                            : inv.is_prior_payment
+                            ? 'bg-amber-500'
+                            : inv.st === 'paid'
+                            ? 'bg-emerald-500'
+                            : inv.st === 'partial'
+                            ? 'bg-amber-500'
+                            : 'bg-rose-500'
                         }`}
                       >
-                        {inv.st === 'paid' ? tk('paid_3') : inv.st === 'cancelled' ? tk('cancelled_2') : inv.st === 'partial' ? tk('partial_paid') : tk('unpaid')}
+                        {inv.st === 'cancelled'
+                          ? tk('cancelled_2')
+                          : inv.is_prior_payment
+                          ? (language === 'uz' ? 'Oldin olingan' : language === 'en' ? 'Collected earlier' : 'Получено ранее')
+                          : inv.st === 'paid'
+                          ? tk('paid_3')
+                          : inv.st === 'partial'
+                          ? tk('partial_paid')
+                          : tk('unpaid')}
                       </span>
+                      {inv.st === 'cancelled' && inv.reversed_by && (
+                        <div className="text-[10px] text-slate-400 mt-0.5">
+                          {inv.reversed_by}{inv.reversed_at ? ` · ${inv.reversed_at}` : ''}
+                          {inv.reverse_reason ? ` (${inv.reverse_reason})` : ''}
+                        </div>
+                      )}
                     </td>
                     <td className="py-3 px-3 text-right font-mono font-bold text-emerald-600 dark:text-emerald-400 whitespace-nowrap">
                       +{inv.paid.toLocaleString()} {tk('currency_som')}
@@ -5490,6 +5763,24 @@ export default function PatientDetailPage() {
                     <td className="py-3 px-3 text-right font-mono font-bold text-slate-900 dark:text-white whitespace-nowrap">
                       {inv.total.toLocaleString()} {tk('currency_som')}
                     </td>
+                    {canReversePayment && (
+                      <td className="py-3 px-3 text-right whitespace-nowrap">
+                        {inv.kind === 'payment' && inv.st !== 'cancelled' && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setReverseReason('');
+                              setReverseTarget(inv);
+                            }}
+                            title={language === 'uz' ? "To'lovni bekor qilish / qaytarish" : language === 'en' ? 'Reverse payment' : 'Отменить / вернуть оплату'}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-rose-50 dark:bg-rose-950/40 hover:bg-rose-100 dark:hover:bg-rose-900/60 text-rose-600 dark:text-rose-300 border border-rose-200 dark:border-rose-800/60 text-[11px] font-bold transition"
+                          >
+                            <RotateCcw className="w-3 h-3" />
+                            <span>{language === 'uz' ? 'Qaytarish' : language === 'en' ? 'Reverse' : 'Возврат'}</span>
+                          </button>
+                        )}
+                      </td>
+                    )}
                   </tr>
                   ))
                 )}
@@ -7058,7 +7349,7 @@ export default function PatientDetailPage() {
       {/* MODAL 2: Добавить оплату (Счета / Оплаты) */}
       {isAddPaymentModalOpen && (
         <div className="fixed inset-0 z-50 bg-slate-900/20 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white dark:bg-slate-900 rounded-2xl max-w-md w-full p-5 space-y-4 shadow-2xl border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-white">
+          <div className="bg-white dark:bg-slate-900 rounded-2xl max-w-xl w-full p-5 space-y-3 shadow-2xl border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-white">
             <div className="flex items-center justify-between pb-2 border-b border-slate-100 dark:border-slate-800">
               <h3 className="text-sm font-bold">{tk('accept_payment')}</h3>
               <button onClick={() => setIsAddPaymentModalOpen(false)} className="text-slate-400 hover:text-slate-600 dark:hover:text-slate-200">
@@ -7067,7 +7358,7 @@ export default function PatientDetailPage() {
             </div>
 
             {/* Current balance / debt banner */}
-            <div className={`flex items-center justify-between p-3.5 rounded-2xl ${
+            <div className={`flex items-center justify-between px-3.5 py-2.5 rounded-xl ${
               (Number(patient.balance) || 0) < 0
                 ? 'bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-800/60'
                 : 'bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800/60'
@@ -7083,150 +7374,173 @@ export default function PatientDetailPage() {
             </div>
 
             <form onSubmit={handleAddPayment} className="space-y-3 text-xs">
-              <div>
-                <label className="font-semibold text-slate-700 dark:text-slate-300 block mb-1">
-                  {tk('amount_uzs')}
-                </label>
-                <input
-                  type="number"
-                  step="1000"
-                  required
-                  value={newPaymentAmount}
-                  onChange={(e) => setNewPaymentAmount(e.target.value)}
-                  className="w-full p-2.5 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl outline-none focus:border-sky-500 font-bold text-slate-900 dark:text-white"
-                />
-
-                {/* Quick Presets */}
-                <div className="flex flex-wrap gap-1.5 pt-2">
-                  {[100000, 200000, 500000, 1000000, 2000000].map((val) => (
-                    <button
-                      key={val}
-                      type="button"
-                      onClick={() => setNewPaymentAmount(String(val))}
-                      className="px-2.5 py-1 bg-slate-100 dark:bg-slate-800 hover:bg-sky-50 dark:hover:bg-sky-950 hover:text-sky-600 rounded-lg text-[11px] font-bold transition border border-slate-200 dark:border-slate-700"
-                    >
-                      +{val.toLocaleString('ru-RU')}
-                    </button>
-                  ))}
-                  {(Number(patient.balance) || 0) < 0 && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setNewPaymentAmount(String(Math.abs(Math.round(Number(patient.balance) || 0))));
-                        setNewPaymentTarget('debt');
-                      }}
-                      className="px-2.5 py-1 bg-rose-100 dark:bg-rose-950 text-rose-700 dark:text-rose-300 rounded-lg text-[11px] font-bold transition border border-rose-200 dark:border-rose-800"
-                    >
-                      {tr('patientd.k150')}: {Math.abs(Math.round(Number(patient.balance) || 0)).toLocaleString('ru-RU')} {tk('uzs')}
-                    </button>
-                  )}
+              <div className={`grid grid-cols-1 ${(Number(patient.balance) || 0) < 0 ? 'sm:grid-cols-2' : ''} gap-3`}>
+                <div>
+                  <label className="font-semibold text-slate-700 dark:text-slate-300 block mb-1">
+                    {tk('amount_uzs')}
+                  </label>
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    required
+                    value={formatSpaceNumber(newPaymentAmount)}
+                    onChange={(e) => setNewPaymentAmount(e.target.value.replace(/\D/g, ''))}
+                    placeholder="0"
+                    className="w-full p-2.5 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl outline-none focus:border-sky-500 font-bold text-slate-900 dark:text-white"
+                  />
+                  <div className="flex flex-wrap gap-1 pt-1.5">
+                    {[100000, 200000, 500000, 1000000].map((val) => (
+                      <button
+                        key={val}
+                        type="button"
+                        onClick={() => setNewPaymentAmount(String(val))}
+                        className="px-2 py-0.5 bg-slate-100 dark:bg-slate-800 hover:bg-sky-50 dark:hover:bg-sky-950 hover:text-sky-600 rounded-md text-[10px] font-bold transition border border-slate-200 dark:border-slate-700"
+                      >
+                        +{val.toLocaleString('ru-RU')}
+                      </button>
+                    ))}
+                    {(Number(patient.balance) || 0) < 0 && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setNewPaymentAmount(String(Math.abs(Math.round(Number(patient.balance) || 0))));
+                          setNewPaymentTarget('debt');
+                        }}
+                        className="px-2 py-0.5 bg-rose-100 dark:bg-rose-950 text-rose-700 dark:text-rose-300 rounded-md text-[10px] font-bold transition border border-rose-200 dark:border-rose-800"
+                      >
+                        {tr('patientd.k150')}
+                      </button>
+                    )}
+                  </div>
                 </div>
-              </div>
 
-              {/* Payment method — "in what form the money is accepted" */}
-              <div>
-                <label className="font-semibold text-slate-700 dark:text-slate-300 block mb-1">{tk('payment_method')}</label>
-                <select
-                  value={newPaymentMethod}
-                  onChange={(e) => setNewPaymentMethod(e.target.value)}
-                  className="w-full p-2.5 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg outline-none focus:border-sky-500 text-slate-900 dark:text-white"
-                >
-                  <option value="Наличные">{tk('cash')}</option>
-                  <option value="Карта">{tk('card')}</option>
-                  <option value="Перевод">{tk('bank_transfer')}</option>
-                  <option value="Payme / Click">Payme / Click</option>
-                </select>
-              </div>
-
-              {/* Branch / Filial */}
-              <div>
-                <label className="font-semibold text-slate-700 dark:text-slate-300 block mb-1">
-                  {tr('patientd.k151')}
-                </label>
-                <select
-                  value={newPaymentBranchId ?? currentBranchId ?? ''}
-                  onChange={(e) => setNewPaymentBranchId(e.target.value ? Number(e.target.value) : null)}
-                  className="w-full p-2.5 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg outline-none focus:border-sky-500 text-slate-900 dark:text-white"
-                >
-                  {branches.map((b) => (
-                    <option key={b.id} value={b.id}>
-                      {b.name} ({b.address})
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              {/* Chegirma (skidka) — FAQAT qarz bo'lganda ko'rinadi (qarzni kamaytiradi) */}
-              {(Number(patient.balance) || 0) < 0 && (
-              <div>
-                <label className="font-semibold text-slate-700 dark:text-slate-300 block mb-1">
-                  {tr('patientd.discountUzs')}
-                </label>
-                <input
-                  type="number"
-                  step="1000"
-                  min="0"
-                  value={newPaymentDiscount}
-                  onChange={(e) => setNewPaymentDiscount(e.target.value)}
-                  className="w-full p-2.5 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl outline-none focus:border-emerald-500 font-bold text-slate-900 dark:text-white"
-                />
-                {/* Foizli tez tugmalar (to'lov summasidan hisoblanadi) */}
-                <div className="flex flex-wrap gap-1.5 pt-2">
-                  {[5, 10, 15, 20].map((pct) => (
+                {/* Chegirma (skidka) — FAQAT qarz bo'lganda ko'rinadi */}
+                {(Number(patient.balance) || 0) < 0 && (
+                <div>
+                  <label className="font-semibold text-slate-700 dark:text-slate-300 block mb-1">
+                    {tr('patientd.discountUzs')}
+                  </label>
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    value={formatSpaceNumber(newPaymentDiscount)}
+                    onChange={(e) => setNewPaymentDiscount(e.target.value.replace(/\D/g, '') || '0')}
+                    placeholder="0"
+                    className="w-full p-2.5 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl outline-none focus:border-emerald-500 font-bold text-slate-900 dark:text-white"
+                  />
+                  <div className="flex flex-wrap gap-1 pt-1.5">
+                    {[5, 10, 15, 20].map((pct) => (
+                      <button
+                        key={pct}
+                        type="button"
+                        onClick={() => setNewPaymentDiscount(String(Math.round(parseSpaceNumber(newPaymentAmount) * pct / 100)))}
+                        className="px-2 py-0.5 bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 rounded-md text-[10px] font-bold transition border border-emerald-200 dark:border-emerald-800"
+                      >
+                        {pct}%
+                      </button>
+                    ))}
                     <button
-                      key={pct}
                       type="button"
-                      onClick={() => setNewPaymentDiscount(String(Math.round((Number(newPaymentAmount) || 0) * pct / 100)))}
-                      className="px-2.5 py-1 bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 rounded-lg text-[11px] font-bold transition border border-emerald-200 dark:border-emerald-800"
+                      onClick={() => setNewPaymentDiscount('0')}
+                      className="px-2 py-0.5 bg-slate-100 dark:bg-slate-800 text-slate-500 rounded-md text-[10px] font-bold transition border border-slate-200 dark:border-slate-700"
                     >
-                      {pct}%
+                      {tr('patientd.none')}
                     </button>
-                  ))}
-                  <button
-                    type="button"
-                    onClick={() => setNewPaymentDiscount('0')}
-                    className="px-2.5 py-1 bg-slate-100 dark:bg-slate-800 text-slate-500 rounded-lg text-[11px] font-bold transition border border-slate-200 dark:border-slate-700"
+                  </div>
+                </div>
+                )}
+              </div>
+
+              {/* Payment method + Branch / Filial side by side */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="font-semibold text-slate-700 dark:text-slate-300 block mb-1">{tk('payment_method')}</label>
+                  <select
+                    value={newPaymentMethod}
+                    onChange={(e) => setNewPaymentMethod(e.target.value)}
+                    className="w-full p-2.5 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg outline-none focus:border-sky-500 text-slate-900 dark:text-white"
                   >
-                    {tr('patientd.none')}
-                  </button>
+                    <option value="Наличные">{tk('cash')}</option>
+                    <option value="Карта">{tk('card')}</option>
+                    <option value="Перевод">{tk('bank_transfer')}</option>
+                    <option value="Payme / Click">Payme / Click</option>
+                    <option value="Oldin olingan">
+                      {language === 'uz'
+                        ? "Oldin olingan pul (kassaga qo'shilmaydi)"
+                        : language === 'en'
+                        ? 'Collected earlier (excluded from cash)'
+                        : 'Получено ранее (не в кассу)'}
+                    </option>
+                  </select>
+                </div>
+
+                <div>
+                  <label className="font-semibold text-slate-700 dark:text-slate-300 block mb-1">
+                    {tr('patientd.k151')}
+                  </label>
+                  <select
+                    value={newPaymentBranchId ?? currentBranchId ?? ''}
+                    onChange={(e) => setNewPaymentBranchId(e.target.value ? Number(e.target.value) : null)}
+                    className="w-full p-2.5 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg outline-none focus:border-sky-500 text-slate-900 dark:text-white"
+                  >
+                    {branches.map((b) => (
+                      <option key={b.id} value={b.id}>
+                        {b.name} ({b.address})
+                      </option>
+                    ))}
+                  </select>
                 </div>
               </div>
+
+              {newPaymentMethod === 'Oldin olingan' && (
+                <p className="text-[11px] font-semibold text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/60 rounded-lg px-2.5 py-1.5">
+                  {language === 'uz'
+                    ? "To'lovlar ro'yxatida «Oldin olingan» statusi bilan saqlanadi, qarzni yopadi, lekin kassa hisoboti va moliyaga qo'shilmaydi."
+                    : language === 'en'
+                    ? 'Saved with status «Collected earlier» and settles debt, without adding to cash or finance reports.'
+                    : 'Сохранится со статусом «Получено ранее», закроет долг, но не попадёт в кассовый отчёт и финансы.'}
+                </p>
               )}
 
-              {/* Summary: yo'nalish AVTOMATIK — balans manfiy bo'lsa qarzga, aks holda balansga */}
+              {/* Summary: ixcham 2 ustunli ko'rinish */}
               {(() => {
                 const curBal = Math.round(Number(patient.balance) || 0);
-                const payAmt = Math.max(0, Math.round(Number(newPaymentAmount) || 0));
+                const payAmt = Math.max(0, Math.round(parseSpaceNumber(newPaymentAmount)));
                 const hasDebt = curBal < 0;
-                const disc = hasDebt ? Math.max(0, Math.round(Number(newPaymentDiscount) || 0)) : 0;
+                const disc = hasDebt ? Math.max(0, Math.round(parseSpaceNumber(newPaymentDiscount))) : 0;
                 const debt = hasDebt ? -curBal : 0;
                 const newBal = curBal + payAmt + disc;
                 const remainingDebt = newBal < 0 ? -newBal : 0;
                 const toBalance = newBal > 0 ? newBal : 0;
                 const fmt = (n: number) => n.toLocaleString('ru-RU');
                 return (
-                  <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-100 dark:border-slate-700 space-y-1.5">
-                    {/* Rejim belgisi — avtomatik */}
-                    <span className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-bold ${hasDebt ? 'bg-rose-100 dark:bg-rose-950/50 text-rose-700 dark:text-rose-300' : 'bg-emerald-100 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300'}`}>
-                      {hasDebt ? tk('pay_debt') : tk('to_balance')}
-                    </span>
-                    <div className="flex justify-between pt-0.5"><span className="text-slate-500 dark:text-slate-400">{tk('accepted_by')}</span><span className="font-bold">{CURRENT_OPERATOR}</span></div>
-                    {hasDebt && (
-                      <div className="flex justify-between"><span className="text-slate-500 dark:text-slate-400">{tk('current_debt')}</span><span className="font-bold text-rose-600 dark:text-rose-400">{fmt(debt)} {tk('uzs')}</span></div>
-                    )}
-                    <div className="flex justify-between"><span className="text-slate-500 dark:text-slate-400">{tk('payment')}</span><span className="font-bold">{fmt(payAmt)} · {newPaymentMethod}</span></div>
-                    {disc > 0 && (
-                      <div className="flex justify-between"><span className="text-slate-500 dark:text-slate-400">{tr('patientd.discount')}</span><span className="font-bold text-emerald-600">−{fmt(disc)} {tk('uzs')}</span></div>
-                    )}
-                    {hasDebt ? (
-                      remainingDebt > 0 ? (
-                        <div className="flex justify-between border-t border-slate-200/70 dark:border-slate-700 pt-1.5"><span className="text-slate-500 dark:text-slate-400">{tr('patientd.remainingDebt')}</span><span className="font-black text-rose-600 dark:text-rose-400">{fmt(remainingDebt)} {tk('uzs')}</span></div>
+                  <div className="p-2.5 px-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-100 dark:border-slate-700 space-y-1.5">
+                    <div className="flex items-center justify-between">
+                      <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-bold ${hasDebt ? 'bg-rose-100 dark:bg-rose-950/50 text-rose-700 dark:text-rose-300' : 'bg-emerald-100 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300'}`}>
+                        {hasDebt ? tk('pay_debt') : tk('to_balance')}
+                      </span>
+                      <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                        {tk('accepted_by')}: <b className="text-slate-800 dark:text-slate-200">{user?.name || CURRENT_OPERATOR}</b>
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-2 gap-x-4 gap-y-1 pt-0.5">
+                      <div className="flex justify-between"><span className="text-slate-500 dark:text-slate-400">{tk('payment')}</span><span className="font-bold">{fmt(payAmt)} · {newPaymentMethod}</span></div>
+                      {hasDebt ? (
+                        <div className="flex justify-between"><span className="text-slate-500 dark:text-slate-400">{tk('current_debt')}</span><span className="font-bold text-rose-600 dark:text-rose-400">{fmt(debt)} {tk('uzs')}</span></div>
                       ) : (
-                        <div className="flex justify-between border-t border-slate-200/70 dark:border-slate-700 pt-1.5"><span className="text-slate-500 dark:text-slate-400">{tr('patientd.debtClosed')}</span><span className="font-black text-emerald-600 dark:text-emerald-400">{toBalance > 0 ? `+${fmt(toBalance)} ${tk('uzs')}` : `0 ${tk('uzs')}`}</span></div>
-                      )
-                    ) : (
-                      <div className="flex justify-between border-t border-slate-200/70 dark:border-slate-700 pt-1.5"><span className="text-slate-500 dark:text-slate-400">{tk('new_balance')}</span><span className="font-black text-emerald-700 dark:text-emerald-400">{fmt(newBal)} {tk('uzs')}</span></div>
-                    )}
+                        <div className="flex justify-between"><span className="text-slate-500 dark:text-slate-400">{tk('new_balance')}</span><span className="font-black text-emerald-700 dark:text-emerald-400">{fmt(newBal)} {tk('uzs')}</span></div>
+                      )}
+                      {disc > 0 && (
+                        <div className="flex justify-between"><span className="text-slate-500 dark:text-slate-400">{tr('patientd.discount')}</span><span className="font-bold text-emerald-600">−{fmt(disc)} {tk('uzs')}</span></div>
+                      )}
+                      {hasDebt && (
+                        remainingDebt > 0 ? (
+                          <div className="flex justify-between"><span className="text-slate-500 dark:text-slate-400">{tr('patientd.remainingDebt')}</span><span className="font-black text-rose-600 dark:text-rose-400">{fmt(remainingDebt)} {tk('uzs')}</span></div>
+                        ) : (
+                          <div className="flex justify-between"><span className="text-slate-500 dark:text-slate-400">{tr('patientd.debtClosed')}</span><span className="font-black text-emerald-600 dark:text-emerald-400">{toBalance > 0 ? `+${fmt(toBalance)} ${tk('uzs')}` : `0 ${tk('uzs')}`}</span></div>
+                        )
+                      )}
+                    </div>
                   </div>
                 );
               })()}
@@ -7250,6 +7564,77 @@ export default function PatientDetailPage() {
           </div>
         </div>
       )}
+
+      {/* MODAL 2B: Reverse / Cancel Payment (atkaz qilish — kassa, o'rinbosar, direktor) */}
+      {reverseTarget && canReversePayment && (() => {
+        const origin = getPaymentOrigin(reverseTarget);
+        const originText =
+          origin === 'karzinka' || origin === 'karzinka_debt'
+            ? (language === 'uz' ? 'Karzinkaga qaytariladi' : language === 'en' ? 'Will return to Basket' : 'Вернётся в корзину')
+            : origin === 'zapis'
+            ? (language === 'uz' ? 'Zapisga (qabulga) qaytariladi' : language === 'en' ? 'Will return to Appointment' : 'Вернётся в запись')
+            : origin === 'debt'
+            ? (language === 'uz' ? 'Qarzga qaytariladi' : language === 'en' ? 'Will restore debt' : 'Вернётся в долг')
+            : (language === 'uz' ? 'Balansdan qaytariladi' : language === 'en' ? 'Will revert from balance' : 'Вернётся с баланса');
+        return (
+          <div className="fixed inset-0 z-50 bg-slate-900/30 backdrop-blur-xs flex items-center justify-center p-4">
+            <div className="bg-white dark:bg-slate-900 rounded-2xl max-w-md w-full p-5 space-y-4 shadow-2xl border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white">
+              <div className="flex items-center justify-between pb-2 border-b border-slate-100 dark:border-slate-800">
+                <h3 className="text-sm font-bold flex items-center gap-2 text-rose-600 dark:text-rose-400">
+                  <RotateCcw className="w-4 h-4" />
+                  {language === 'uz' ? "To'lovni ortga qaytarish (atkaz)" : language === 'en' ? 'Reverse payment' : 'Отмена / возврат оплаты'}
+                </h3>
+                <button onClick={() => setReverseTarget(null)} className="text-slate-400 hover:text-slate-600 dark:hover:text-slate-200">
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+              <div className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-800/60 text-xs space-y-1">
+                <div className="flex justify-between">
+                  <span className="text-slate-500 dark:text-slate-400">{tk('date')}:</span>
+                  <span className="font-bold">{reverseTarget.date}</span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-slate-500 dark:text-slate-400">{tk('payment')}:</span>
+                  <span className="font-black text-rose-600 dark:text-rose-400">{reverseTarget.paid.toLocaleString('ru-RU')} {tk('uzs')}</span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-slate-500 dark:text-slate-400">{language === 'uz' ? 'Yo‘nalish:' : language === 'en' ? 'Action:' : 'Действие:'}</span>
+                  <span className="font-bold text-slate-800 dark:text-slate-200">{originText}</span>
+                </div>
+              </div>
+              <div className="text-xs">
+                <label className="font-semibold text-slate-700 dark:text-slate-300 block mb-1">
+                  {language === 'uz' ? 'Sabab (ixtiyoriy)' : language === 'en' ? 'Reason (optional)' : 'Причина (необязательно)'}
+                </label>
+                <input
+                  type="text"
+                  value={reverseReason}
+                  onChange={(e) => setReverseReason(e.target.value)}
+                  placeholder={language === 'uz' ? "Masalan: noto'g'ri summa urilgan" : language === 'en' ? 'E.g. wrong amount entered' : 'Например: ошибочная сумма'}
+                  className="w-full p-2.5 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl outline-none focus:border-rose-500 text-slate-900 dark:text-white"
+                />
+              </div>
+              <div className="flex justify-end gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setReverseTarget(null)}
+                  className="px-3 py-1.5 text-xs font-bold text-slate-600 dark:text-slate-300 bg-slate-100 dark:bg-slate-800 rounded-lg"
+                >
+                  {tk('cancel')}
+                </button>
+                <button
+                  type="button"
+                  disabled={isReversingPayment}
+                  onClick={handleReversePayment}
+                  className="px-4 py-1.5 text-xs font-bold text-white bg-rose-600 hover:bg-rose-700 disabled:opacity-50 rounded-lg shadow-sm"
+                >
+                  {isReversingPayment ? '...' : (language === 'uz' ? 'Ha, qaytarish' : language === 'en' ? 'Confirm reverse' : 'Подтвердить возврат')}
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
 
       {/* MODAL 3: Новый рентген (Upload & Add Xray) */}
       {isNewXrayOpen && (
@@ -8531,15 +8916,20 @@ export default function PatientDetailPage() {
             paid: amount,
             total: amount,
             method,
-            operator: CURRENT_OPERATOR,
+            operator: user?.name || CURRENT_OPERATOR,
+            operator_role: user?.role || '',
             target: 'debt',
+            source: 'zapis',
+            appointment_id: id,
             description: tr('patientd.apptPayment').replace('{id}', String(id)).replace('{proc}', apt.procedure || 'Muolaja')
           };
           const nextInvoices = [newInv, ...invoices];
           setInvoices(nextInvoices);
           clinicApi.savePatientPayments(pId, nextInvoices);
-          await clinicApi.updatePatientBalance(pId, amount);
-          setPatient((prev) => (prev ? { ...prev, balance: prev.balance + amount } : null));
+          const updatedBal = await clinicApi.updatePatientBalance(pId, amount);
+          const nextBal = updatedBal !== null ? updatedBal : Math.round(Number(patient.balance) || 0) + amount;
+          setPatient((prev) => (prev ? { ...prev, balance: nextBal } : null));
+          setImportedOfficialBalance(nextBal);
           setPatientAppointments((prev) =>
             prev.map((a) => (a.id === id ? { ...a, paid_amount: newPaid } : a))
           );

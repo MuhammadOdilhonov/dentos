@@ -135,6 +135,7 @@ class FinancialTransaction(models.Model):
     doctor = models.ForeignKey(Employee, on_delete=models.SET_NULL, null=True, blank=True, related_name='financial_transactions')
     technician = models.ForeignKey('DentalTechnician', on_delete=models.SET_NULL, null=True, blank=True, related_name='financial_transactions')
     amount = models.DecimalField(max_digits=12, decimal_places=2)
+    discount_amount = models.DecimalField(max_digits=12, decimal_places=2, default=0)
     type = models.CharField(max_length=10, choices=TYPE_CHOICES, default='income')
     category = models.CharField(max_length=100, default='Оплата услуг')
     is_prepayment = models.BooleanField(default=False)

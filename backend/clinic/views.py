@@ -395,6 +395,7 @@ class BranchViewSet(TenantViewSet):
                 return
         serializer.save()
 
+
 class WorkplaceViewSet(TenantViewSet):
     queryset = Workplace.objects.filter(is_active=True).order_by('id')
     serializer_class = WorkplaceSerializer
@@ -422,6 +423,7 @@ class WorkplaceViewSet(TenantViewSet):
                 serializer.save(clinic_id=clinic_id)
                 return
         serializer.save()
+
 
 class SpecialtyViewSet(TenantViewSet):
     queryset = Specialty.objects.filter(is_active=True).order_by('id')
@@ -686,6 +688,22 @@ class PatientViewSet(TenantViewSet):
                 return
         serializer.save()
 
+    @action(detail=True, methods=['post'], url_path='adjust-balance')
+    def adjust_balance(self, request, pk=None):
+        from django.db import transaction
+        try:
+            delta = Decimal(str(request.data.get('delta', '0')))
+            if not delta.is_finite() or abs(delta) > Decimal('9999999999.99'):
+                raise ValueError()
+        except Exception:
+            return Response({'detail': 'Noto‘g‘ri delta qiymati.'}, status=400)
+        with transaction.atomic():
+            patient = self.get_queryset().select_for_update().get(pk=self.get_object().pk)
+            patient.balance = (patient.balance or Decimal('0')) + delta
+            patient.save(update_fields=['balance'])
+        return Response({'id': patient.id, 'balance': float(patient.balance)})
+
+
 class AppointmentViewSet(TenantViewSet):
     queryset = Appointment.objects.all().select_related('patient', 'doctor').order_by('start_time')
     serializer_class = AppointmentSerializer
@@ -849,6 +867,7 @@ class AppointmentViewSet(TenantViewSet):
                 serializer.save(clinic_id=clinic_id)
                 return
         serializer.save()
+
 
     def perform_update(self, serializer):
         self._validate_doctor_overlap_limit(serializer.validated_data, instance=serializer.instance)
@@ -1016,6 +1035,7 @@ class FinancialTransactionViewSet(TenantViewSet):
                 return
         serializer.save()
 
+
 class ClinicTaskViewSet(TenantViewSet):
     queryset = ClinicTask.objects.all().select_related('assignee', 'patient', 'branch', 'creator').order_by('-created_at')
     serializer_class = ClinicTaskSerializer
@@ -1056,6 +1076,7 @@ class ClinicTaskViewSet(TenantViewSet):
                 serializer.save(clinic_id=clinic_id)
                 return
         serializer.save()
+
 
 class WarehouseItemViewSet(TenantViewSet):
     queryset = WarehouseItem.objects.all().order_by('name')
@@ -1128,6 +1149,7 @@ class DentalLabOrderViewSet(TenantViewSet):
                 serializer.save(clinic_id=clinic_id)
                 return
         serializer.save()
+
 
     @action(detail=True, methods=['post'])
     def update_status(self, request, pk=None):
