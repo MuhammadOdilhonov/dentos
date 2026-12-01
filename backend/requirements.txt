@@ -11,4 +11,5 @@ Pillow==10.4.0
 django-storages[s3]==1.14.6
 whitenoise==6.9.0
 celery==5.4.0
+kombu==5.4.2  # redis==5.0.8 bilan mos; kombu 5.5+ redis-py>=6.1.0 talab qiladi (worker VersionMismatch crash)
 redis==5.0.8
