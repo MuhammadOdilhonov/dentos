@@ -824,6 +824,22 @@ class AppointmentViewSet(TenantViewSet):
         if not doctor or not start_dt or not end_dt or end_dt <= start_dt:
             return
 
+        patient = validated_data.get('patient') or (instance.patient if instance else None)
+        if patient:
+            p_qs = Appointment.objects.filter(
+                patient=patient,
+                start_time__lt=end_dt,
+                end_time__gt=start_dt,
+            ).exclude(status__in=['cancelled', 'no_show', 'blocked'])
+            if clinic:
+                p_qs = p_qs.filter(clinic=clinic)
+            if instance is not None:
+                p_qs = p_qs.exclude(pk=instance.pk)
+            if p_qs.exists():
+                raise ValidationError({
+                    'detail': 'Bu bemor ushbu vaqtda allaqachon boshqa qabulga yozilgan.'
+                })
+
         qs = Appointment.objects.filter(
             doctor=doctor,
             start_time__lt=end_dt,
@@ -913,20 +929,40 @@ class AppointmentViewSet(TenantViewSet):
         return qs
 
     def destroy(self, request, *args, **kwargs):
+        from django.db import transaction
+        from .models import PatientRecord
         apt = self.get_object()
-        today = datetime.date.today()
-        apt_date = apt.start_time.date()
-
-        # Qabul kuni yoki o'tgan sanadagi qabulni o'chirib bo'lmaydi!
-        if apt_date <= today:
-            return Response(
-                {
-                    'ok': False,
-                    'error': 'cannot_delete_today',
-                    'detail': "Qabul kuni yoki o‘tgan sanadagi yozuvni o‘chirib bo‘lmaydi! Faqat «Kelmadi» holatiga o‘tkazish mumkin."
-                },
-                status=status.HTTP_400_BAD_REQUEST
+        if apt.patient_id:
+            principal = getattr(request, 'crm_principal', None)
+            deleted_by = (
+                getattr(principal, 'full_name', '')
+                or getattr(getattr(request.user, 'account', None), 'full_name', '')
+                or getattr(request.user, 'username', '')
+                or 'Xodim'
             )
+            deleted_by_role = getattr(principal, 'role', '') or ''
+            entry = {
+                'id': apt.id,
+                'start_time': apt.start_time.isoformat() if apt.start_time else '',
+                'end_time': apt.end_time.isoformat() if apt.end_time else '',
+                'doctor_name': apt.doctor.full_name if apt.doctor else '',
+                'treatment_notes': apt.treatment_notes or '',
+                'status': apt.status,
+                'deleted_by': deleted_by,
+                'deleted_by_role': deleted_by_role,
+                'deleted_at': timezone.now().isoformat(),
+            }
+            with transaction.atomic():
+                row, _ = PatientRecord.objects.select_for_update().get_or_create(
+                    patient_id=apt.patient_id,
+                    section='deleted_appointments',
+                    defaults={'value': [], 'version': 0},
+                )
+                hist = list(row.value) if isinstance(row.value, list) else []
+                hist.insert(0, entry)
+                row.value = hist[:100]
+                row.version = (row.version or 0) + 1
+                row.save(update_fields=['value', 'version', 'updated_at'])
         return super().destroy(request, *args, **kwargs)
 
     @action(detail=True, methods=['post'])

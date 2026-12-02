@@ -267,7 +267,8 @@ export default function AppointmentPopover({
   const now = new Date();
   const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
   const diffDays = Math.round((aptDay.getTime() - today.getTime()) / (1000 * 60 * 60 * 24));
-  const canEditAndDelete = diffDays >= 1; // Kamida 1 kun oldin
+  const isNoShowOrCancelled = appointment.status === 'no_show' || appointment.status === 'cancelled';
+  const canEditAndDelete = diffDays >= 1 || isNoShowOrCancelled; // Kamida 1 kun oldin yoki Kelmadi/Bekor qilingan
 
   const handleEditClick = () => {
     if (canEditAndDelete) {
@@ -562,7 +563,9 @@ export default function AppointmentPopover({
                   {tk('delete_appointment_title')}
                 </h3>
                 <p className="text-xs text-slate-500 dark:text-slate-400">
-                  {tk('cancel_1day_before')}
+                  {isNoShowOrCancelled
+                    ? (language === 'ru' ? 'Удаление записи (сохранится в истории пациента)' : language === 'en' ? 'Delete appointment (saved in patient history)' : 'Zapisdan o‘chirish (bemor tarixida saqlanadi)')
+                    : tk('cancel_1day_before')}
                 </p>
               </div>
             </div>
@@ -617,14 +620,41 @@ export default function AppointmentPopover({
               {tk('noshow_explanation')}
             </p>
 
-            <div className="flex items-center justify-end space-x-2 pt-2 border-t border-slate-100 dark:border-[#334155]">
+            <div className="flex flex-wrap items-center justify-end gap-2 pt-2 border-t border-slate-100 dark:border-[#334155]">
               <button
                 type="button"
                 onClick={() => setIsBlockedDeleteOpen(false)}
-                className="px-3.5 py-2 rounded-xl text-xs font-bold text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition"
+                className="px-3 py-2 rounded-xl text-xs font-bold text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition"
               >
                 {tr('apptpop2.close')}
               </button>
+              {onEdit && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsBlockedDeleteOpen(false);
+                    onEdit(appointment);
+                  }}
+                  className="flex items-center space-x-1.5 px-3 py-2 bg-sky-600 hover:bg-sky-700 text-white rounded-xl text-xs font-bold transition shadow-xs"
+                >
+                  <SquarePen className="w-3.5 h-3.5" />
+                  <span>{language === 'ru' ? 'Перенести' : language === 'en' ? 'Reschedule' : 'Ko‘chirish'}</span>
+                </button>
+              )}
+              {onDelete && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsBlockedDeleteOpen(false);
+                    onDelete(appointment.id);
+                    onClose();
+                  }}
+                  className="flex items-center space-x-1.5 px-3 py-2 bg-rose-600 hover:bg-rose-700 text-white rounded-xl text-xs font-bold transition shadow-xs"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>{language === 'ru' ? 'Удалить' : language === 'en' ? 'Delete' : 'O‘chirish'}</span>
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => {
@@ -632,7 +662,7 @@ export default function AppointmentPopover({
                   setIsBlockedDeleteOpen(false);
                   onClose();
                 }}
-                className="flex items-center space-x-1.5 px-4 py-2 bg-red-600 hover:bg-red-700 text-white rounded-xl text-xs font-bold transition shadow-xs"
+                className="flex items-center space-x-1.5 px-3.5 py-2 bg-slate-600 hover:bg-slate-700 text-white rounded-xl text-xs font-bold transition shadow-xs"
               >
                 <EyeOff className="w-4 h-4" />
                 <span>{tk('move_to_noshow')}</span>

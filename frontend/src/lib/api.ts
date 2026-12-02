@@ -1349,6 +1349,11 @@ export const clinicApi = {
     }
   },
 
+  getPatientDeletedAppointments(patientId: number): any[] {
+    if (typeof window !== 'undefined' && !isDemoClinic()) return readPatientRecord(patientId, 'deleted_appointments', []);
+    return [];
+  },
+
   savePatientPayments(patientId: number, payments: any[]): void {
     if (typeof window !== 'undefined' && !isDemoClinic()) { savePatientRecord(patientId, 'payments', payments); return; }
     if (typeof window === 'undefined') return;

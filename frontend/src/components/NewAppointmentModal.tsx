@@ -407,6 +407,12 @@ export default function NewAppointmentModal({
     };
   }, [isOpen, appointments, selectedDoctorId, baseDateStr, appointmentToEdit]);
 
+  const [isSubmitting, setIsSubmitting] = useState(false);
+
+  useEffect(() => {
+    if (isOpen) setIsSubmitting(false);
+  }, [isOpen]);
+
   // Live check for max 2 overlapping appointments on the selected doctor/date/time/duration
   const overlapCheck = useMemo(() => {
     if (!isOpen) return { allowed: true, maxConcurrent: 0, hasBlocked: false, conflicts: [] };
@@ -420,6 +426,27 @@ export default function NewAppointmentModal({
       appointmentToEdit?.id ?? null
     );
   }, [isOpen, appointments, selectedDoctorId, baseDateStr, startTime, durationMinutes, appointmentToEdit]);
+
+  // Prevent the same patient from being double-booked at the same overlapping time
+  const patientOverlap = useMemo(() => {
+    if (!isOpen) return false;
+    const pid = selectedPatient?.id || appointmentToEdit?.patient || null;
+    const typedName = (selectedPatient ? selectedPatient.full_name : searchPatientText).trim().toLowerCase();
+    if (!pid && !typedName) return false;
+    const startMs = new Date(`${baseDateStr}T${startTime}:00`).getTime();
+    const endMs = startMs + (durationMinutes || 60) * 60000;
+    if (Number.isNaN(startMs) || Number.isNaN(endMs) || endMs <= startMs) return false;
+    return appointments.some((a) => {
+      if (appointmentToEdit && a.id === appointmentToEdit.id) return false;
+      if (a.status === 'cancelled' || a.status === 'no_show' || a.status === 'blocked') return false;
+      const aStart = new Date(a.start_time).getTime();
+      const aEnd = new Date(a.end_time).getTime();
+      if (!(aStart < endMs && aEnd > startMs)) return false;
+      if (pid && a.patient === pid) return true;
+      if (!pid && typedName && (a.patient_name || '').trim().toLowerCase() === typedName) return true;
+      return false;
+    });
+  }, [isOpen, appointments, selectedPatient, searchPatientText, appointmentToEdit, baseDateStr, startTime, durationMinutes]);
 
   const handleSelectPatient = (patient: Patient) => {
     setSelectedPatient(patient);
@@ -448,7 +475,8 @@ export default function NewAppointmentModal({
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!overlapCheck.allowed) return;
+    if (!overlapCheck.allowed || patientOverlap || isSubmitting) return;
+    setIsSubmitting(true);
 
     const patientName = selectedPatient ? selectedPatient.full_name : searchPatientText.trim();
     if (!patientName) return;
@@ -1017,6 +1045,18 @@ export default function NewAppointmentModal({
             </div>
 
             {/* Overlap status notice (1/2 concurrent info or 2/2 max-limit error) */}
+            {patientOverlap && (
+              <div className="px-3.5 py-2.5 rounded-xl bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300 text-xs font-semibold flex items-center gap-2">
+                <AlertTriangle className="w-4 h-4 shrink-0" />
+                <span>
+                  {language === 'ru'
+                    ? 'Этот пациент уже записан на это время.'
+                    : language === 'en'
+                    ? 'This patient already has an appointment at this time.'
+                    : 'Bu bemor ushbu vaqtda allaqachon boshqa qabulga yozilgan.'}
+                </span>
+              </div>
+            )}
             {!overlapCheck.allowed ? (
               <div className="px-3.5 py-2.5 rounded-xl bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300 text-xs font-semibold flex items-center gap-2">
                 <AlertTriangle className="w-4 h-4 shrink-0" />
@@ -1207,7 +1247,7 @@ export default function NewAppointmentModal({
               </button>
               <button
                 type="submit"
-                disabled={!overlapCheck.allowed}
+                disabled={!overlapCheck.allowed || patientOverlap || isSubmitting}
                 className="px-6 py-2.5 bg-blue-600 hover:bg-blue-700 disabled:bg-slate-300 disabled:text-slate-500 disabled:cursor-not-allowed dark:disabled:bg-slate-700 dark:disabled:text-slate-400 text-white rounded-xl text-sm font-bold shadow-md shadow-blue-500/25 disabled:shadow-none transition active:scale-95"
               >
                 {tk('save')}

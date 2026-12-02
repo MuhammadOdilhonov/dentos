@@ -249,6 +249,17 @@ export default function PatientDetailPage() {
   // Tab: Записи — real appointments belonging to this patient (from the store)
   const [appointmentFilter, setAppointmentFilter] = useState<'Все' | 'Прошедшие' | 'Запланировано'>('Все');
   const [patientAppointments, setPatientAppointments] = useState<Appointment[]>([]);
+  const [deletedAppointments, setDeletedAppointments] = useState<Array<{
+    id: number;
+    start_time: string;
+    end_time: string;
+    doctor_name: string;
+    treatment_notes: string;
+    status: string;
+    deleted_by: string;
+    deleted_by_role?: string;
+    deleted_at: string;
+  }>>([]);
   const [aptSearch, setAptSearch] = useState('');
   const [aptDoctor, setAptDoctor] = useState('');
 
@@ -1110,6 +1121,7 @@ export default function PatientDetailPage() {
       await clinicApi.hydratePatient(pid).catch(() => {});
       setInvoices(clinicApi.getPatientPayments(pid) as PaymentInvoice[]);
       setPatientTreatments(clinicApi.getPatientTreatments(pid));
+      setDeletedAppointments(clinicApi.getPatientDeletedAppointments(pid));
       const naryads = clinicApi.getPatientNaryads(pid);
       naryadsRef.current = naryads;
       setPatientNaryads(naryads);
@@ -1773,6 +1785,7 @@ export default function PatientDetailPage() {
       // Restore persisted per-patient notes & payments (survive reload)
       setNotesList(clinicApi.getPatientNotes(p.id) as NoteItem[]);
       setInvoices(clinicApi.getPatientPayments(p.id) as PaymentInvoice[]);
+      setDeletedAppointments(clinicApi.getPatientDeletedAppointments(p.id));
 
       // Restore persisted rentgen ro'yxati + foto hujjat bloklari (reload'dan keyin ham saqlanadi)
       const loadedXrays = clinicApi.getPatientXrays(p.id) as XrayItem[];
@@ -4091,6 +4104,51 @@ export default function PatientDetailPage() {
               ))
             )}
           </div>
+
+          {deletedAppointments.length > 0 && (
+            <div className="mt-4 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 space-y-2.5">
+              <h4 className="text-xs font-bold text-slate-700 dark:text-slate-200 flex items-center gap-2">
+                <Trash2 className="w-3.5 h-3.5 text-rose-500" />
+                <span>{language === 'ru' ? 'Удалённые записи (история)' : language === 'en' ? 'Deleted appointments (audit log)' : 'O‘chirilgan qabullar tarixi'}</span>
+                <span className="px-1.5 py-0.5 rounded-full bg-slate-100 dark:bg-slate-800 text-[10px] font-mono text-slate-500">{deletedAppointments.length}</span>
+              </h4>
+              <div className="divide-y divide-slate-100 dark:divide-slate-800">
+                {deletedAppointments.map((da, idx) => (
+                  <div key={`${da.id}-${idx}`} className="py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
+                    <div className="space-y-0.5">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <span className="font-mono font-bold text-slate-800 dark:text-slate-200">
+                          {da.start_time ? fmtAptTime(da.start_time) : '—'}
+                        </span>
+                        <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-rose-50 dark:bg-rose-950/50 text-rose-600 dark:text-rose-300 border border-rose-200 dark:border-rose-800">
+                          {da.status === 'no_show'
+                            ? tk('no_show')
+                            : da.status === 'cancelled'
+                            ? tk('cancelled')
+                            : da.status}
+                        </span>
+                        {da.doctor_name && (
+                          <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                            {da.doctor_name}
+                          </span>
+                        )}
+                      </div>
+                      {da.treatment_notes && (
+                        <p className="text-[11px] text-slate-500 dark:text-slate-400">{da.treatment_notes}</p>
+                      )}
+                    </div>
+                    <div className="text-left sm:text-right text-[11px] text-slate-500 dark:text-slate-400 shrink-0">
+                      <span className="font-bold text-slate-700 dark:text-slate-200">{da.deleted_by || 'Xodim'}</span>
+                      {da.deleted_by_role && <span className="ml-1 text-[10px] text-slate-400">({da.deleted_by_role})</span>}
+                      <div className="text-[10px] text-slate-400">
+                        {da.deleted_at ? fmtAptTime(da.deleted_at) : ''} · {language === 'ru' ? 'Удалено' : language === 'en' ? 'Deleted' : 'O‘chirilgan'}
+                      </div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
         </div>
       )}
 

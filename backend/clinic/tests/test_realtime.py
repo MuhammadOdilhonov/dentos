@@ -11,6 +11,7 @@ WRITE = {'HTTP_X_DENTOS_REQUEST': '1'}
 @override_settings(ENFORCE_API_AUTH=True)
 class RealtimeVersionTests(TestCase):
     def setUp(self):
+        self.demo = ClinicTenant.objects.create(name='Demo')
         self.clinic_a = ClinicTenant.objects.create(name='RT Clinic A', status='active')
         self.clinic_b = ClinicTenant.objects.create(name='RT Clinic B', status='active')
         self.user_a = PlatformUser.objects.create(
@@ -51,3 +52,76 @@ class RealtimeVersionTests(TestCase):
         # Clinic B must remain unaffected
         from clinic.realtime import get_versions
         self.assertEqual(get_versions(self.clinic_b.id)['appointments'], 0)
+
+    def test_same_patient_cannot_double_book_same_time(self):
+        client = self._login_a()
+        doc2 = Employee.objects.create(full_name='Doc A2', clinic=self.clinic_a, role='doctor')
+        payload1 = {
+            'patient': self.pat_a.id,
+            'doctor': self.doc_a.id,
+            'start_time': '2026-12-05T10:00:00',
+            'end_time': '2026-12-05T11:00:00',
+            'status': 'confirmed',
+        }
+        r1 = client.post('/api/appointments/', payload1, format='json', HTTP_X_CLINIC_ID=str(self.clinic_a.id), **WRITE)
+        self.assertEqual(r1.status_code, 201, r1.content)
+
+        # Same patient, overlapping time (even with another doctor) -> 400
+        payload2 = {
+            'patient': self.pat_a.id,
+            'doctor': doc2.id,
+            'start_time': '2026-12-05T10:30:00',
+            'end_time': '2026-12-05T11:30:00',
+            'status': 'confirmed',
+        }
+        r2 = client.post('/api/appointments/', payload2, format='json', HTTP_X_CLINIC_ID=str(self.clinic_a.id), **WRITE)
+        self.assertEqual(r2.status_code, 400, r2.content)
+
+        # If first appointment becomes no_show, patient can book that time again
+        r_patch = client.patch(
+            f"/api/appointments/{r1.data['id']}/",
+            {'status': 'no_show'},
+            format='json',
+            HTTP_X_CLINIC_ID=str(self.clinic_a.id),
+            **WRITE,
+        )
+        self.assertEqual(r_patch.status_code, 200)
+        r3 = client.post('/api/appointments/', payload2, format='json', HTTP_X_CLINIC_ID=str(self.clinic_a.id), **WRITE)
+        self.assertEqual(r3.status_code, 201, r3.content)
+
+    def test_delete_today_noshow_appointment_saves_patient_audit_log(self):
+        import datetime
+        from clinic.models import PatientRecord
+        client = self._login_a()
+        today = datetime.date.today().isoformat()
+        r = client.post(
+            '/api/appointments/',
+            {
+                'patient': self.pat_a.id,
+                'doctor': self.doc_a.id,
+                'start_time': f'{today}T21:00:00',
+                'end_time': f'{today}T22:00:00',
+                'status': 'no_show',
+                'treatment_notes': 'Kelmadi test',
+            },
+            format='json',
+            HTTP_X_CLINIC_ID=str(self.clinic_a.id),
+            **WRITE,
+        )
+        self.assertEqual(r.status_code, 201, r.content)
+        apt_id = r.data['id']
+
+        d = client.delete(
+            f'/api/appointments/{apt_id}/',
+            HTTP_X_CLINIC_ID=str(self.clinic_a.id),
+            **WRITE,
+        )
+        self.assertEqual(d.status_code, 204, d.content)
+        self.assertFalse(Appointment.objects.filter(pk=apt_id).exists())
+
+        rec = PatientRecord.objects.filter(patient=self.pat_a, section='deleted_appointments').first()
+        self.assertIsNotNone(rec)
+        self.assertEqual(len(rec.value), 1)
+        self.assertEqual(rec.value[0]['status'], 'no_show')
+        self.assertEqual(rec.value[0]['deleted_by'], 'User A')
+        self.assertEqual(rec.value[0]['treatment_notes'], 'Kelmadi test')
