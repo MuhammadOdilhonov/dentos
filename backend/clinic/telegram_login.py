@@ -110,9 +110,12 @@ def find_account(phone):
 def account_payload(account):
     if isinstance(account, PlatformUser):
         from .serializers import PlatformUserSerializer
-        from .views import _clinic_modules_payload
+        from .tariffs import get_clinic_modules_payload, get_clinic_limits_payload
         data = PlatformUserSerializer(account).data
-        data['enabled_modules'] = _clinic_modules_payload(account.clinic)
+        data['enabled_modules'] = get_clinic_modules_payload(account.clinic)
+        limits = get_clinic_limits_payload(account.clinic)
+        data['clinic_limits'] = limits
+        data.update(limits)
         return data
     return {'id': account.pk, 'username': account.username, 'full_name': account.name,
             'role': 'technician', 'role_label': 'Zubnoy Texnik', 'clinic': None,

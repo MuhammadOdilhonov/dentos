@@ -95,10 +95,28 @@ def _send_whatsapp_text(cfg, to, text):
         return False
 
 
+def _require_whatsapp_module(request):
+    from .views import get_clinic_id
+    from .models import ClinicTenant
+    from .tariffs import is_module_enabled
+    user = getattr(request, 'user', None)
+    if user and getattr(user, 'is_superuser', False):
+        return None
+    cid = get_clinic_id(request)
+    if cid:
+        clinic = ClinicTenant.objects.filter(pk=cid).first()
+        if clinic and not is_module_enabled(clinic, 'whatsapp'):
+            return Response({'detail': 'Tarifingizda bu modul yopiq.'}, status=403)
+    return None
+
+
 # ------------------------- KONFIG -------------------------
 @api_view(['GET', 'POST'])
 @permission_classes([AllowAny])
 def config(request):
+    blocked = _require_whatsapp_module(request)
+    if blocked:
+        return blocked
     if request.method == 'POST':
         cfg = _config()
         cfg['phone_number_id'] = str(request.data.get('phone_number_id', cfg.get('phone_number_id', ''))).strip()
@@ -127,6 +145,9 @@ def config(request):
 @api_view(['POST'])
 @permission_classes([AllowAny])
 def send(request):
+    blocked = _require_whatsapp_module(request)
+    if blocked:
+        return blocked
     cfg = _config()
     pnid = cfg.get('phone_number_id')
     token = cfg.get('access_token')
@@ -172,6 +193,9 @@ def send(request):
 @api_view(['POST'])
 @permission_classes([AllowAny])
 def chat(request):
+    blocked = _require_whatsapp_module(request)
+    if blocked:
+        return blocked
     cfg = _config()
     connected = bool(cfg.get('phone_number_id') and cfg.get('access_token'))
     if not connected:
@@ -227,9 +251,6 @@ def _handle_inbound_ai(cfg, from_phone, text):
     try:
         from .models import ClinicTenant
         clinic_id = cfg.get('clinic_id')
-        if not clinic_id:
-            clinic = ClinicTenant.objects.filter(has_ai_agent=True).first() or ClinicTenant.objects.first()
-            clinic_id = clinic.id if clinic else None
         if not clinic_id:
             return
         clinic = ClinicTenant.objects.filter(id=clinic_id).first()

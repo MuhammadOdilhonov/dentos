@@ -21,7 +21,7 @@ import mimetypes
 
 from django.conf import settings
 from asgiref.sync import sync_to_async
-from django.http import FileResponse, Http404
+from django.http import FileResponse, Http404, JsonResponse
 from rest_framework.decorators import api_view, permission_classes
 from .access import TenantPermission
 from rest_framework.response import Response
@@ -303,11 +303,42 @@ def _do_send_code(phone):
         return {'ok': False, 'error': 'send_failed', 'message': f'Kod yuborishda xatolik: {str(e)}'}, 500
 
 
+def _require_telegram_module(request, check_account_limit=False, connecting_phone=''):
+    if getattr(getattr(request, 'user', None), 'is_superuser', False):
+        return None
+    cid = _get_request_clinic_id(request)
+    if not cid:
+        return None
+    from .models import ClinicTenant
+    from .tariffs import is_module_enabled
+    clinic = ClinicTenant.objects.filter(pk=cid).first()
+    if clinic and not is_module_enabled(clinic, 'telegram'):
+        return Response({'ok': False, 'detail': 'Tarifingizda bu modul yopiq.'}, status=403)
+    if check_account_limit and clinic and clinic.max_branches == 1:
+        sessions = _load_sessions()
+        clinic_phones = [
+            p for p, v in sessions.items()
+            if not v.get('user', {}).get('is_bot') and not p.startswith('bot_')
+            and _clinic_id_for_session(v.get('session')) == cid
+        ]
+        norm_conn = _norm(connecting_phone) if connecting_phone else ''
+        if clinic_phones and (not norm_conn or norm_conn not in clinic_phones):
+            return Response({
+                'ok': False,
+                'detail': f"{clinic.plan_tier} tarifida faqat 1 ta Telegram raqam ulash mumkin. Qo‘shimcha filial/raqam uchun Pro yoki VIP tarifiga o‘ting.",
+                'message': f"{clinic.plan_tier} tarifida faqat 1 ta Telegram raqam ulash mumkin."
+            }, status=403)
+    return None
+
+
 @api_view(['POST'])
 @permission_classes([TenantPermission])
 def send_code(request):
     raw_phone = request.data.get('phone', '')
     phone = _norm(raw_phone)
+    blocked = _require_telegram_module(request, check_account_limit=True, connecting_phone=phone)
+    if blocked:
+        return blocked
     existing = _load_sessions().get(phone)
     if existing and existing.get('clinic_id') != _get_request_clinic_id(request):
         return Response({'ok': False, 'error': 'account_scope'}, status=403)
@@ -336,6 +367,9 @@ async def _resend_code(phone, session_str, phone_code_hash):
 @api_view(['POST'])
 @permission_classes([TenantPermission])
 def resend_code(request):
+    blocked = _require_telegram_module(request)
+    if blocked:
+        return blocked
     raw_phone = request.data.get('phone', '')
     phone = _norm(raw_phone)
     pending = _load_pending()
@@ -388,6 +422,9 @@ async def _sign_in(phone, code, session_str, phone_code_hash):
 @api_view(['POST'])
 @permission_classes([TenantPermission])
 def sign_in(request):
+    blocked = _require_telegram_module(request)
+    if blocked:
+        return blocked
     raw_phone = request.data.get('phone', '')
     phone = _norm(raw_phone)
     code = str(request.data.get('code', '')).strip()
@@ -447,6 +484,9 @@ async def _sign_in_password(session_str, password):
 @api_view(['POST'])
 @permission_classes([TenantPermission])
 def sign_in_password(request):
+    blocked = _require_telegram_module(request)
+    if blocked:
+        return blocked
     raw_phone = request.data.get('phone', '')
     phone = _norm(raw_phone)
     password = str(request.data.get('password', ''))
@@ -494,6 +534,9 @@ async def _qr_start(clinic_id=None):
 @permission_classes([TenantPermission])
 def qr_start(request):
     """Telegram ilovasida skaner qilish uchun QR login yaratadi."""
+    blocked = _require_telegram_module(request, check_account_limit=True)
+    if blocked:
+        return blocked
     try:
         token_id, url, expires = _manager.run(_qr_start(_get_request_clinic_id(request)))
         return Response({'ok': True, 'token_id': token_id, 'url': url, 'expires': expires})
@@ -541,6 +584,9 @@ async def _qr_check(token_id):
 @permission_classes([TenantPermission])
 def qr_status(request):
     """QR kod skaner qilinganligini tekshiradi."""
+    blocked = _require_telegram_module(request)
+    if blocked:
+        return blocked
     token_id = request.GET.get('token_id', '')
     if not token_id or token_id not in _QR_FLOWS:
         return Response({'ok': False, 'error': 'invalid_token'}, status=400)
@@ -578,6 +624,9 @@ async def _bot_login(token):
 @permission_classes([TenantPermission])
 def bot_login(request):
     """@BotFather bergan Bot Token orqali Telegram botni ulaydi."""
+    blocked = _require_telegram_module(request)
+    if blocked:
+        return blocked
     return Response({'ok': False, 'error': 'login_only', 'message': 'Bot faqat login uchun. Klinika Telegram akkauntini telefon yoki QR orqali ulang.'}, status=400)
 
 
@@ -588,6 +637,12 @@ def _get_request_clinic_id(request):
             return int(raw_cid)
         except Exception:
             return None
+    user = getattr(request, 'user', None)
+    if user and getattr(user, 'clinic_id', None):
+        try:
+            return int(user.clinic_id)
+        except Exception:
+            return None
     return None
 
 
@@ -595,6 +650,9 @@ def _get_request_clinic_id(request):
 @api_view(['GET'])
 @permission_classes([TenantPermission])
 def status(request):
+    blocked = _require_telegram_module(request)
+    if blocked:
+        return blocked
     raw_phone = request.GET.get('phone', '').strip()
     phone = _norm(raw_phone) if raw_phone else ''
     sessions = _load_sessions()
@@ -761,6 +819,9 @@ async def _chat_history(session_str, target_phone, limit, name='Bemor', offset_i
 @api_view(['POST'])
 @permission_classes([TenantPermission])
 def chat(request):
+    blocked = _require_telegram_module(request)
+    if blocked:
+        return blocked
     target = _norm(request.data.get('phone'))
     account = request.data.get('account_phone')
     name = request.data.get('name') or 'Bemor'
@@ -806,6 +867,9 @@ async def _send_to(session_str, target_phone, text, name='Bemor'):
 @api_view(['POST'])
 @permission_classes([TenantPermission])
 def send_to(request):
+    blocked = _require_telegram_module(request)
+    if blocked:
+        return blocked
     target = _norm(request.data.get('phone'))
     text = str(request.data.get('text', '')).strip()
     account = request.data.get('account_phone')
@@ -844,6 +908,9 @@ async def _logout(session_str):
 @api_view(['POST'])
 @permission_classes([TenantPermission])
 def disconnect(request):
+    blocked = _require_telegram_module(request)
+    if blocked:
+        return blocked
     raw_phone = request.data.get('phone', '')
     phone = _norm(raw_phone) if raw_phone else ''
     sessions = _load_sessions()
@@ -869,6 +936,12 @@ def media(request, filename):
     principal = getattr(request, 'crm_principal', None)
     if not principal or (not principal.is_superuser and not safe.startswith(f'c{principal.clinic_id}_')):
         raise Http404('media not found')
+    if not principal.is_superuser and principal.clinic_id:
+        from .models import ClinicTenant
+        from .tariffs import is_module_enabled
+        clinic_obj = ClinicTenant.objects.filter(id=principal.clinic_id).first()
+        if clinic_obj and not is_module_enabled(clinic_obj, 'telegram'):
+            return JsonResponse({'detail': 'Tarifingizda Telegram moduli yopiq.', 'module': 'telegram'}, status=403)
     path = os.path.join(MEDIA_DIR, safe)
     if not os.path.exists(path):
         raise Http404('media not found')

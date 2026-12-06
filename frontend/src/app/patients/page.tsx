@@ -20,6 +20,7 @@ const KeynoteDentalPhotoProtocol = dynamic(() => import('../../components/Keynot
 });
 import { useI18n } from '../../lib/i18n';
 import { useAuth } from '../../lib/auth';
+import { isModuleEnabled } from '../../lib/modules';
 import { PhotoProtocolFirstPage } from '../../components/PhotoProtocolStudio';
 import {
   Check,
@@ -132,12 +133,15 @@ function PatientsContent() {
   // Foto/rentgen/skan tabida — har bemorda media bor-yo'qligini BAZADAN olamiz
   // (brauzerga bog'liq emas, admin ham ko'radi). Kelgach yashil ptichka chiqadi.
   useEffect(() => {
-    if (activeTab === 'foto' || activeTab === 'rentgen' || activeTab === 'skan') {
+    if (
+      (activeTab === 'foto' || activeTab === 'rentgen' || activeTab === 'skan') &&
+      isModuleEnabled(user, activeTab)
+    ) {
       clinicApi.fetchMediaPresence().then((res) => {
         if (res) setMediaPresenceTick((n) => n + 1);
       });
     }
-  }, [activeTab]);
+  }, [activeTab, user]);
 
   // Sync selected patient from URL parameter
   useEffect(() => {

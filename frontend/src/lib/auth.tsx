@@ -20,6 +20,19 @@ export interface AuthUser {
   branchName?: string;
   // Klinikaning yoqilgan modullari (superadmin tomonidan boshqariladi). Superadmin uchun undefined = hammasi ochiq.
   modules?: Record<string, boolean>;
+  planTier?: string;
+  maxDoctors?: number | null;
+  maxBranches?: number | null;
+  roleLimits?: Record<string, number>;
+  patientSharingMode?: 'isolated' | 'branch' | 'shared';
+  cloudStorageQuotaGb?: number;
+  serverStorageQuotaGb?: number;
+  maxTechnicians?: number | null;
+  billingCycle?: 'monthly' | 'annual';
+  subscriptionStartedAt?: string | null;
+  subscriptionExpiresAt?: string | null;
+  daysRemaining?: number | null;
+  supportPhone?: string;
 }
 
 // DEMO tugmalari — direktordan texnikgacha barcha rollar (superadmin ISTISNO:
@@ -48,7 +61,40 @@ function mapBackendUser(u: any): AuthUser {
     clinicName: u.clinic_name || undefined,
     branchId: u.branch ?? null,
     branchName: u.branch_name || undefined,
-    modules: u.enabled_modules || undefined
+    modules: u.enabled_modules || undefined,
+    planTier: u.plan_tier ?? u.clinic_limits?.plan_tier ?? undefined,
+    maxDoctors: u.max_doctors ?? u.clinic_limits?.max_doctors ?? undefined,
+    maxBranches: u.max_branches ?? u.clinic_limits?.max_branches ?? undefined,
+    roleLimits: u.role_limits ?? u.clinic_limits?.role_limits ?? undefined,
+    patientSharingMode: u.patient_sharing_mode ?? u.clinic_limits?.patient_sharing_mode ?? undefined,
+    cloudStorageQuotaGb:
+      u.cloud_storage_quota_gb !== undefined
+        ? Number(u.cloud_storage_quota_gb)
+        : u.clinic_limits?.cloud_storage_quota_gb !== undefined
+          ? Number(u.clinic_limits.cloud_storage_quota_gb)
+          : undefined,
+    serverStorageQuotaGb:
+      u.server_storage_quota_gb !== undefined
+        ? Number(u.server_storage_quota_gb)
+        : u.clinic_limits?.server_storage_quota_gb !== undefined
+          ? Number(u.clinic_limits.server_storage_quota_gb)
+          : undefined,
+    maxTechnicians:
+      u.max_technicians !== undefined
+        ? u.max_technicians
+        : u.clinic_limits?.max_technicians !== undefined
+          ? u.clinic_limits.max_technicians
+          : undefined,
+    billingCycle: u.billing_cycle ?? u.clinic_limits?.billing_cycle ?? undefined,
+    subscriptionStartedAt: u.subscription_started_at ?? u.clinic_limits?.subscription_started_at ?? undefined,
+    subscriptionExpiresAt: u.subscription_expires_at ?? u.clinic_limits?.subscription_expires_at ?? undefined,
+    daysRemaining:
+      u.days_remaining !== undefined
+        ? u.days_remaining
+        : u.clinic_limits?.days_remaining !== undefined
+          ? u.clinic_limits.days_remaining
+          : undefined,
+    supportPhone: u.support_phone ?? u.clinic_limits?.support_phone ?? undefined,
   };
 }
 

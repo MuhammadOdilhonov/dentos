@@ -13,7 +13,7 @@ from .views import (
     DoctorNaryadRateViewSet, ServiceCategoryViewSet,
     excel_import_patients, excel_delete_imported_patients, excel_export_patients,
     clear_all_patients, patient_imported_ledger,
-    patient_merge_candidates, patient_merge,
+    patient_merge_candidates, patient_merge, clinic_sharing_mode,
 )
 from . import telegram_auth
 from . import whatsapp_api
@@ -82,6 +82,7 @@ urlpatterns = [
     path('search/', global_search, name='global_search'),
     path('dashboard/stats/', dashboard_stats, name='dashboard_stats'),
     path('monthly-plan/', monthly_plan, name='monthly_plan'),
+    path('clinic/sharing-mode/', clinic_sharing_mode, name='clinic_sharing_mode'),
     path('photo-protocol/', photo_protocol, name='photo_protocol'),
     path('pulse/', pulse_monitor, name='pulse_monitor'),
     path('events/version/', events_version, name='events_version'),

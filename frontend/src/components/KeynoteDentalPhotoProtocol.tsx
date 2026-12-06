@@ -65,6 +65,9 @@ import { Patient } from '../lib/types';
 import { clinicApi, isDemoClinic } from '../lib/api';
 import { dentalMediaStore, StoredMediaItem } from '../lib/dentalMediaStore';
 import { useI18n } from '../lib/i18n';
+import { useAuth } from '../lib/auth';
+import { isModuleEnabled } from '../lib/modules';
+import TariffLockCard from './TariffLockCard';
 import PhotoProtocolStudio, { photoStudioHasImages } from './PhotoProtocolStudio';
 import DiagnocatDentalRadiologyViewer from './DiagnocatDentalRadiologyViewer';
 import DentalFileUploadModal from './DentalFileUploadModal';
@@ -1149,8 +1152,20 @@ export default function KeynoteDentalPhotoProtocol({
     }
   };
 
+  const { user } = useAuth();
+  const cloudZero =
+    user?.role !== 'superadmin' &&
+    user?.cloudStorageQuotaGb !== undefined &&
+    Number(user.cloudStorageQuotaGb) <= 0;
+  const canFoto = isModuleEnabled(user, 'foto') && !cloudZero;
+  const canRentgen = isModuleEnabled(user, 'rentgen') && !cloudZero;
+  const canSkan = isModuleEnabled(user, 'skan') && !cloudZero;
+
   // 2. Active Tab: 'rentgen' | 'foto' | 'skan'
-  const [activeTab, setActiveTab] = useState<'rentgen' | 'foto' | 'skan'>(initialTab);
+  const [activeTab, setActiveTab] = useState<'rentgen' | 'foto' | 'skan'>(() => {
+    if (initialTab === 'rentgen' && !canRentgen && canFoto) return 'foto';
+    return initialTab;
+  });
 
   // Fayl bor-yo'qligi indikatori (Рентген/Фото/Скан tablarida yashil ✓ ko'rsatish uchun).
   const [mediaHas, setMediaHas] = useState<{ rentgen: boolean; foto: boolean; skan: boolean }>({ rentgen: false, foto: false, skan: false });
@@ -1180,9 +1195,9 @@ export default function KeynoteDentalPhotoProtocol({
   const [activeStoredScan, setActiveStoredScan] = useState<StoredMediaItem | null>(null);
   const [isScanStoreLoading, setIsScanStoreLoading] = useState<boolean>(true);
 
-  // Load patient's x-rays (combining clinicApi and dentalMediaStore)
+  // Load patient's x-rays (only when Rentgen tab is active and enabled in tariff)
   useEffect(() => {
-    if (!currentPatient) return;
+    if (!currentPatient || !canRentgen || activeTab !== 'rentgen') return;
     let isMounted = true;
 
     async function loadPatientXrays() {
@@ -1254,11 +1269,11 @@ export default function KeynoteDentalPhotoProtocol({
     return () => {
       isMounted = false;
     };
-  }, [currentPatient?.id]);
+  }, [currentPatient?.id, canRentgen, activeTab]);
 
-  // Sync Patient's 3D Scan item from dentalMediaStore
+  // Sync Patient's 3D Scan item from dentalMediaStore (only when Skan tab is active and enabled in tariff)
   useEffect(() => {
-    if (!currentPatient) {
+    if (!currentPatient || !canSkan || activeTab !== 'skan') {
       setIsScanStoreLoading(false);
       return;
     }
@@ -1278,7 +1293,7 @@ export default function KeynoteDentalPhotoProtocol({
     return () => {
       cancelled = true;
     };
-  }, [currentPatient?.id]);
+  }, [currentPatient?.id, canSkan, activeTab]);
 
   const handleDownloadRentgen = () => {
     if (activeStoredRentgen?.file) {
@@ -2284,7 +2299,11 @@ export default function KeynoteDentalPhotoProtocol({
             >
               <Activity className="w-3.5 h-3.5" />
               <span>{t.tabRentgen}</span>
-              {mediaHas.rentgen && <Check className={`w-3.5 h-3.5 ${activeTab === 'rentgen' ? 'text-white' : 'text-emerald-500'}`} strokeWidth={3} />}
+              {!canRentgen ? (
+                <Lock className={`w-3 h-3 ${activeTab === 'rentgen' ? 'text-white/90' : 'text-amber-500'}`} />
+              ) : (
+                mediaHas.rentgen && <Check className={`w-3.5 h-3.5 ${activeTab === 'rentgen' ? 'text-white' : 'text-emerald-500'}`} strokeWidth={3} />
+              )}
             </button>
             <button
               onClick={() => setActiveTab('foto')}
@@ -2296,7 +2315,11 @@ export default function KeynoteDentalPhotoProtocol({
             >
               <Camera className="w-3.5 h-3.5" />
               <span>{t.tabFoto}</span>
-              {mediaHas.foto && <Check className={`w-3.5 h-3.5 ${activeTab === 'foto' ? 'text-white' : 'text-emerald-500'}`} strokeWidth={3} />}
+              {!canFoto ? (
+                <Lock className={`w-3 h-3 ${activeTab === 'foto' ? 'text-white/90' : 'text-amber-500'}`} />
+              ) : (
+                mediaHas.foto && <Check className={`w-3.5 h-3.5 ${activeTab === 'foto' ? 'text-white' : 'text-emerald-500'}`} strokeWidth={3} />
+              )}
             </button>
             <button
               onClick={() => setActiveTab('skan')}
@@ -2308,7 +2331,11 @@ export default function KeynoteDentalPhotoProtocol({
             >
               <Box className="w-3.5 h-3.5" />
               <span>{t.tabSkan}</span>
-              {mediaHas.skan && <Check className={`w-3.5 h-3.5 ${activeTab === 'skan' ? 'text-white' : 'text-emerald-500'}`} strokeWidth={3} />}
+              {!canSkan ? (
+                <Lock className={`w-3 h-3 ${activeTab === 'skan' ? 'text-white/90' : 'text-amber-500'}`} />
+              ) : (
+                mediaHas.skan && <Check className={`w-3.5 h-3.5 ${activeTab === 'skan' ? 'text-white' : 'text-emerald-500'}`} strokeWidth={3} />
+              )}
             </button>
           </div>
         </div>
@@ -2317,7 +2344,19 @@ export default function KeynoteDentalPhotoProtocol({
       {/* ========================================================= */}
       {/* 3. TAB 1: РЕНТГЕН (X-RAY & 3D CBCT ZIP VIEWER)            */}
       {/* ========================================================= */}
-      {activeTab === 'rentgen' && (
+      {activeTab === 'rentgen' && !canRentgen && (
+        <TariffLockCard
+          title="Rentgen / KT bo‘limi joriy tarifda yopiq"
+          description={
+            cloudZero
+              ? 'Joriy tarifingizda Cloupard S3 bulutli xotirasi 0 GB. Media yuklash uchun Standard/Pro tarifiga o‘ting.'
+              : 'Raqamli rentgen, OPG va KT tasvirlarni yuklash hamda ko‘rish imkoniyati Pro tarifida ochiladi.'
+          }
+          requiredPlan="Pro"
+          currentPlan={user?.planTier}
+        />
+      )}
+      {activeTab === 'rentgen' && canRentgen && (
         <div className="space-y-4">
           {/* Header Action: Upload X-Ray Image or ZIP */}
           <div className="bg-white dark:bg-[#1E293B] p-4 rounded-2xl border border-slate-200 dark:border-[#334155] shadow-xs flex flex-wrap items-center justify-between gap-3">
@@ -2548,7 +2587,19 @@ export default function KeynoteDentalPhotoProtocol({
       {/* ========================================================= */}
       {/* 4. TAB 2: СКАН (REAL 3D INTRAORAL STL VIEWER)             */}
       {/* ========================================================= */}
-      {activeTab === 'skan' && (
+      {activeTab === 'skan' && !canSkan && (
+        <TariffLockCard
+          title="3D Skan (STL) bo‘limi joriy tarifda yopiq"
+          description={
+            cloudZero
+              ? 'Joriy tarifingizda Cloupard S3 bulutli xotirasi 0 GB. 3D skanlarni yuklash uchun Pro tarifiga o‘ting.'
+              : '3D intraoral skanerlash (STL/PLY) va 3D ko‘rish imkoniyati Pro tarifida ochiladi.'
+          }
+          requiredPlan="Pro"
+          currentPlan={user?.planTier}
+        />
+      )}
+      {activeTab === 'skan' && canSkan && (
         <div className="space-y-4">
           <div className="bg-white dark:bg-[#1E293B] p-4 rounded-2xl border border-slate-200 dark:border-[#334155] shadow-xs flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center space-x-2.5">
@@ -2850,7 +2901,19 @@ export default function KeynoteDentalPhotoProtocol({
       {/* ========================================================= */}
       {/* 5. TAB 3: FOTO PROTOKOL (APPLE KEYNOTE STUDIO 4:3)         */}
       {/* ========================================================= */}
-      {activeTab === 'foto' && currentPatient && <PhotoProtocolStudio key={currentPatient.id} patientId={currentPatient.id} patientName={currentPatient.full_name} />}
+      {activeTab === 'foto' && !canFoto && (
+        <TariffLockCard
+          title="Foto & Foto-protokol bo‘limi joriy tarifda yopiq"
+          description={
+            cloudZero
+              ? 'Joriy tarifingizda Cloupard S3 bulutli xotirasi 0 GB. Foto yuklash uchun Standard (300 GB) yoki undan yuqori tarifga o‘ting.'
+              : 'Bemor fotosuratlari va professional foto-protokol bo‘limi Standard tarifidan boshlab ochiladi.'
+          }
+          requiredPlan="Standard"
+          currentPlan={user?.planTier}
+        />
+      )}
+      {activeTab === 'foto' && canFoto && currentPatient && <PhotoProtocolStudio key={currentPatient.id} patientId={currentPatient.id} patientName={currentPatient.full_name} />}
 
       {/* Dedicated File Upload Modals with Progress Bar and Store */}
       <DentalFileUploadModal

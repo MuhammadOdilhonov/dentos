@@ -380,14 +380,21 @@ export default function DoctorDetailPage() {
     setIsFullModalOpen(true);
   };
 
-  const handleSaveFullModal = async (updatedData: Partial<Employee>) => {
+  const handleSaveFullModal = async (updatedData: Partial<Employee>, avatarFile?: File | null) => {
     if (!employee) return;
-    const updated = await clinicApi.updateEmployee(employee.id, updatedData);
-    if (updated) {
-      setEmployee(updated);
-      await loadData();
-      await refreshBranches();
+    const nonMetaKeys = Object.keys(updatedData).filter((k) => k !== 'clinic');
+    let updated: Employee | null = null;
+    if (nonMetaKeys.length > 0) {
+      updated = await clinicApi.updateEmployee(employee.id, updatedData);
     }
+    if (avatarFile) {
+      const newAvatarUrl = await clinicApi.uploadEmployeeAvatar(employee.id, avatarFile);
+      setEmployee((prev) => (prev ? { ...(updated || prev), avatar: newAvatarUrl } : prev));
+    } else if (updated) {
+      setEmployee(updated);
+    }
+    await loadData();
+    await refreshBranches();
     setIsFullModalOpen(false);
   };
 
@@ -571,21 +578,42 @@ export default function DoctorDetailPage() {
 
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-6 relative z-10">
           <div className="flex items-start sm:items-center gap-5 sm:gap-6">
-            {employee.avatar ? (
-              // eslint-disable-next-line @next/next/no-img-element
-              <img
-                src={employee.avatar}
-                alt={employee.full_name}
-                className="w-22 h-22 sm:w-24 sm:h-24 rounded-2xl sm:rounded-3xl object-cover shadow-md ring-4 ring-slate-100 dark:ring-slate-800 shrink-0"
+            <label className="relative group cursor-pointer shrink-0" title="Xodim rasmini o'zgartirish (server xotirasiga saqlanadi)">
+              <input
+                type="file"
+                accept="image/jpeg,image/png,image/webp,image/gif"
+                className="hidden"
+                onChange={async (e) => {
+                  const f = e.target.files?.[0];
+                  e.target.value = '';
+                  if (!f || !employee) return;
+                  try {
+                    const newAvatarUrl = await clinicApi.uploadEmployeeAvatar(employee.id, f);
+                    setEmployee({ ...employee, avatar: newAvatarUrl });
+                  } catch (err: any) {
+                    alert(err?.message || 'Rasm yuklanmadi.');
+                  }
+                }}
               />
-            ) : (
-              <div
-                className="w-22 h-22 sm:w-24 sm:h-24 rounded-2xl sm:rounded-3xl flex items-center justify-center text-white font-black text-3xl shadow-lg ring-4 ring-slate-100 dark:ring-slate-800 shrink-0"
-                style={{ backgroundColor: color }}
-              >
-                {initials}
-              </div>
-            )}
+              {employee.avatar ? (
+                // eslint-disable-next-line @next/next/no-img-element
+                <img
+                  src={employee.avatar}
+                  alt={employee.full_name}
+                  className="w-22 h-22 sm:w-24 sm:h-24 rounded-2xl sm:rounded-3xl object-cover shadow-md ring-4 ring-slate-100 dark:ring-slate-800 shrink-0"
+                />
+              ) : (
+                <div
+                  className="w-22 h-22 sm:w-24 sm:h-24 rounded-2xl sm:rounded-3xl flex items-center justify-center text-white font-black text-3xl shadow-lg ring-4 ring-slate-100 dark:ring-slate-800 shrink-0"
+                  style={{ backgroundColor: color }}
+                >
+                  {initials}
+                </div>
+              )}
+              <span className="absolute -bottom-1 -right-1 w-7 h-7 rounded-full bg-blue-600 text-white flex items-center justify-center shadow-md ring-2 ring-white dark:ring-slate-900 opacity-90 group-hover:scale-110 transition text-xs font-bold">
+                📷
+              </span>
+            </label>
 
             <div className="space-y-1.5">
               <div className="flex items-center gap-3 flex-wrap">

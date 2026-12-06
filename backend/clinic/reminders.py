@@ -587,8 +587,14 @@ def start_scheduler():
 @api_view(['GET', 'POST'])
 @permission_classes([TenantPermission])
 def config(request):
-    raw_cid = request.headers.get('X-Clinic-ID') or request.headers.get('X-Clinic-Id') or request.GET.get('clinic')
-    clinic_id = int(raw_cid) if raw_cid and str(raw_cid).isdigit() else None
+    from .views import get_clinic_id
+    from .models import ClinicTenant
+    from .tariffs import is_module_enabled
+    clinic_id = get_clinic_id(request)
+    if clinic_id and not getattr(request.user, 'is_superuser', False):
+        c = ClinicTenant.objects.filter(pk=clinic_id).first()
+        if c and not is_module_enabled(c, 'auto_reminders'):
+            return Response({'detail': 'Tarifingizda bu modul yopiq.'}, status=403)
     cfg_file = _get_cfg_file(clinic_id)
 
     if request.method == 'POST':
@@ -612,9 +618,16 @@ def config(request):
 @permission_classes([TenantPermission])
 def run_now(request):
     """Qo'lda tekshirish/yuborish (test uchun)."""
-    cid = request.headers.get('X-Clinic-ID') or request.data.get('clinic_id')
+    from .views import get_clinic_id
+    from .models import ClinicTenant
+    from .tariffs import is_module_enabled
+    cid = get_clinic_id(request) or request.data.get('clinic_id')
     if not cid or not str(cid).isdigit():
         return Response({'ok': False, 'error': 'clinic_required'}, status=400)
+    if not getattr(request.user, 'is_superuser', False):
+        c = ClinicTenant.objects.filter(pk=int(cid)).first()
+        if c and not is_module_enabled(c, 'auto_reminders'):
+            return Response({'detail': 'Tarifingizda bu modul yopiq.'}, status=403)
     res = run_reminders(force=True, clinic_id=int(cid))
     return Response(res)
 
@@ -626,6 +639,14 @@ def process_reply(request):
     Bemor Telegram yoki SMS orqali javob berganda chaqiriladigan NLP tahlilchi endpoint.
     Frontend sozlamalarida yoki chatda algoritmni jonli test qilish uchun ham ishlatiladi.
     """
+    from .views import get_clinic_id
+    from .models import ClinicTenant
+    from .tariffs import is_module_enabled
+    cid = get_clinic_id(request)
+    if cid and not getattr(request.user, 'is_superuser', False):
+        c = ClinicTenant.objects.filter(pk=cid).first()
+        if c and not is_module_enabled(c, 'auto_reminders'):
+            return Response({'detail': 'Tarifingizda bu modul yopiq.'}, status=403)
     phone = str(request.data.get('phone', '')).strip()
     text = str(request.data.get('text', '')).strip()
     appointment_id = request.data.get('appointment_id', None)
@@ -633,8 +654,6 @@ def process_reply(request):
     if not text:
         return Response({'ok': False, 'error': 'empty_text', 'message': 'Matn bo‘sh'}, status=400)
 
-    from .views import get_clinic_id
-    cid = get_clinic_id(request)
     if not appointment_id or not Appointment.objects.filter(pk=appointment_id, clinic_id=cid).exists():
         return Response({'detail': 'Shu klinikaning qabul ID si kerak.'}, status=404)
     result = process_patient_reply(phone, text, appointment_id)

@@ -2,7 +2,7 @@ from django.conf import settings
 from .access import login_response
 from rest_framework import viewsets, status
 from rest_framework.decorators import action, api_view
-from rest_framework.exceptions import ValidationError
+from rest_framework.exceptions import ValidationError, PermissionDenied
 from rest_framework.response import Response
 from django.utils import timezone
 from django.db.models import Sum, Q, Count
@@ -41,19 +41,47 @@ from .serializers import (
 )
 
 
-def _clinic_modules_payload(clinic):
-    """Klinikaning yoqilgan modullari — login/dossier javobida frontend modul-gate uchun.
+from .tariffs import (
+    TARIF_PRESETS,
+    TARIFF_PRESETS,
+    normalize_plan_tier,
+    get_tariff_preset,
+    get_clinic_modules_payload,
+    get_clinic_limits_payload,
+    is_module_enabled,
+    resolve_employee_for_user,
+    resolve_user_branch_id,
+    scope_patients_queryset,
+    scope_appointments_queryset,
+)
 
-    enabled_modules JSON (sms/telegram/lab/charts_3d/chairs/commissions) + maxsus tarif
-    bayroqlari (has_auto_reminders / has_ai_agent) birlashtiriladi. Klinika bo'lmasa
-    (superadmin) bo'sh dict — frontend superadminni har doim to'liq ochiq deb oladi.
-    """
-    if not clinic:
-        return {}
-    mods = dict(clinic.enabled_modules or {})
-    mods['auto_reminders'] = bool(clinic.has_auto_reminders)
-    mods['ai_agent'] = bool(clinic.has_ai_agent)
-    return mods
+
+def _clinic_modules_payload(clinic):
+    """Klinikaning yoqilgan barcha modullari — login/dossier javobida modul-gate uchun."""
+    return get_clinic_modules_payload(clinic)
+
+
+def _attach_clinic_tariff(user_data, clinic):
+    user_data['enabled_modules'] = _clinic_modules_payload(clinic)
+    limits = get_clinic_limits_payload(clinic)
+    user_data['clinic_limits'] = limits
+    user_data.update(limits)
+    return user_data
+
+
+def _get_clinic_for_request(request):
+    cid = get_clinic_id(request)
+    if not cid:
+        return None
+    return ClinicTenant.objects.filter(pk=cid).first()
+
+
+def _require_module(request, module_key):
+    if getattr(getattr(request, 'user', None), 'is_superuser', False):
+        return
+    clinic = _get_clinic_for_request(request)
+    if clinic and not is_module_enabled(clinic, module_key):
+        raise PermissionDenied('Tarifingizda bu modul yopiq.')
 
 
 @api_view(['POST'])
@@ -81,9 +109,8 @@ def auth_login(request):
                 u.branch = emp.branch
                 u.save(update_fields=['branch'])
         user_data = PlatformUserSerializer(u).data
-        # Klinika modul-gate ma'lumoti: bloklangan modullar login paytida yuboriladi,
-        # frontend shu bo'yicha sidebar/sahifalarni butunlay yopadi (superadmin har doim ochiq).
-        user_data['enabled_modules'] = _clinic_modules_payload(u.clinic)
+        # Klinika modul-gate ma'lumoti: bloklangan modullar va tarif limitlari login paytida yuboriladi.
+        _attach_clinic_tariff(user_data, u.clinic)
         return login_response(u, {'ok': True, 'user': user_data})
 
     tech = DentalTechnician.objects.filter(Q(username__iexact=username) | Q(username__iexact=username.lower()), is_active=True).first()
@@ -246,7 +273,10 @@ class TenantViewSet(viewsets.ModelViewSet):
         user_branch_id = getattr(user, 'branch_id', None)
         user_role = getattr(user, 'role', None)
         if user_branch_id and user_role in ('deputy_director', 'admin', 'doctor', 'kassa'):
-            if qs.model is ServiceCatalogItem:
+            if qs.model is Patient:
+                # Patient visibility is governed by clinic.patient_sharing_mode in PatientViewSet
+                pass
+            elif qs.model is ServiceCatalogItem:
                 from django.db.models import Q
                 qs = qs.exclude(
                     ~Q(branch_id=user_branch_id) & Q(branch_id__isnull=False)
@@ -274,6 +304,57 @@ class EmployeeViewSet(TenantViewSet):
         from .naryads import employee_journal
         return Response(employee_journal(request, self.get_object()))
 
+    @action(detail=True, methods=['post'], url_path='upload-avatar')
+    def upload_avatar(self, request, pk=None):
+        import os, time
+        from django.conf import settings as dj_settings
+        emp = self.get_object()
+        f = request.FILES.get('file')
+        if not f:
+            return Response({'detail': 'Rasm fayli tanlanmadi.'}, status=400)
+        if f.size > 5 * 1024 * 1024:
+            return Response({'detail': 'Rasm hajmi 5 MB dan oshmasligi kerak.'}, status=400)
+        ext = os.path.splitext(f.name or '')[1].lower()
+        if ext not in ('.jpg', '.jpeg', '.png', '.webp', '.gif'):
+            return Response({'detail': 'Faqat JPG, PNG, WEBP yoki GIF rasm yuklang.'}, status=400)
+        avatar_dir = os.path.join(dj_settings.MEDIA_ROOT, 'employee_avatars')
+        os.makedirs(avatar_dir, exist_ok=True)
+        prefix = f'emp_{emp.clinic_id or 0}_{emp.id}.'
+        for existing in os.listdir(avatar_dir):
+            if existing.startswith(prefix):
+                try:
+                    os.remove(os.path.join(avatar_dir, existing))
+                except OSError:
+                    pass
+        target_path = os.path.join(avatar_dir, f'emp_{emp.clinic_id or 0}_{emp.id}{ext}')
+        with open(target_path, 'wb') as out:
+            for chunk in f.chunks():
+                out.write(chunk)
+        avatar_url = f'/api/employees/{emp.id}/avatar/?v={int(time.time())}'
+        emp.avatar = avatar_url
+        emp.save(update_fields=['avatar'])
+        if emp.username:
+            PlatformUser.objects.filter(clinic_id=emp.clinic_id, username__iexact=emp.username).update(avatar=avatar_url)
+        return Response({'id': emp.id, 'avatar': avatar_url})
+
+    @action(detail=True, methods=['get'], url_path='avatar')
+    def avatar(self, request, pk=None):
+        import os, mimetypes
+        from django.conf import settings as dj_settings
+        from django.http import FileResponse
+        emp = self.get_object()
+        avatar_dir = os.path.join(dj_settings.MEDIA_ROOT, 'employee_avatars')
+        if os.path.isdir(avatar_dir):
+            prefix = f'emp_{emp.clinic_id or 0}_{emp.id}.'
+            for fname in os.listdir(avatar_dir):
+                if fname.startswith(prefix):
+                    fpath = os.path.join(avatar_dir, fname)
+                    ctype, _ = mimetypes.guess_type(fpath)
+                    resp = FileResponse(open(fpath, 'rb'), content_type=ctype or 'image/jpeg')
+                    resp['Cache-Control'] = 'private, max-age=3600'
+                    return resp
+        return Response({'detail': 'Rasm topilmadi.'}, status=404)
+
     def get_queryset(self):
         qs = super().get_queryset()
         clinic_id = get_clinic_id(self.request)
@@ -290,8 +371,42 @@ class EmployeeViewSet(TenantViewSet):
             qs = qs.filter(branch_id=branch_id)
         return qs
 
+    def _validate_employee_limits(self, clinic, role, is_active, exclude_pk=None):
+        if not clinic or not is_active:
+            return
+        if normalize_plan_tier(clinic.plan_tier) == 'Solo' and role != 'doctor':
+            raise PermissionDenied('Solo tarifda faqat 1 ta shifokor (doctor) qo‘shish mumkin. Boshqa rollar yopiq.')
+        role_limits = clinic.role_limits if isinstance(clinic.role_limits, dict) else {}
+        if role in role_limits and role_limits[role] is not None:
+            try:
+                limit = int(role_limits[role])
+            except (TypeError, ValueError):
+                limit = None
+            if limit is not None:
+                qs = Employee.objects.filter(clinic=clinic, role=role, is_active=True)
+                if exclude_pk is not None:
+                    qs = qs.exclude(pk=exclude_pk)
+                current = qs.count()
+                if current >= limit:
+                    raise ValidationError({
+                        'detail': f"{clinic.plan_tier} tarifida «{role}» roli limiti to‘ldi ({current}/{limit})."
+                    })
+        if role == 'doctor' and clinic.max_doctors is not None and clinic.max_doctors > 0:
+            qs = Employee.objects.filter(clinic=clinic, role='doctor', is_active=True)
+            if exclude_pk is not None:
+                qs = qs.exclude(pk=exclude_pk)
+            current = qs.count()
+            if current >= clinic.max_doctors:
+                raise ValidationError({
+                    'detail': f"{clinic.plan_tier} tarifida shifokorlar limiti to‘ldi ({current}/{clinic.max_doctors})."
+                })
+
     def perform_create(self, serializer):
         clinic_id = get_clinic_id(self.request)
+        clinic = serializer.validated_data.get('clinic') or (ClinicTenant.objects.filter(pk=clinic_id).first() if clinic_id else None)
+        role = serializer.validated_data.get('role', 'doctor')
+        is_active = serializer.validated_data.get('is_active', True)
+        self._validate_employee_limits(clinic, role, is_active)
         if clinic_id and not serializer.validated_data.get('clinic'):
             emp = serializer.save(clinic_id=clinic_id)
         else:
@@ -299,6 +414,12 @@ class EmployeeViewSet(TenantViewSet):
         self._sync_platform_user(emp)
 
     def perform_update(self, serializer):
+        instance = serializer.instance
+        clinic = serializer.validated_data.get('clinic') or instance.clinic
+        new_role = serializer.validated_data.get('role', instance.role)
+        new_active = serializer.validated_data.get('is_active', instance.is_active)
+        if new_active and (new_role != instance.role or not instance.is_active):
+            self._validate_employee_limits(clinic, new_role, new_active, exclude_pk=instance.pk)
         emp = serializer.save()
         self._sync_platform_user(emp)
 
@@ -383,8 +504,26 @@ class BranchViewSet(TenantViewSet):
             qs = qs.filter(is_active=True)
         return qs
 
+    def _validate_branch_limit(self, clinic, exclude_pk=None):
+        if not clinic:
+            return
+        if not is_module_enabled(clinic, 'branches_create'):
+            raise PermissionDenied('Tarifingizda yangi filial yaratish moduli yopiq (Pro yoki VIP tarifida ochiladi).')
+        max_b = clinic.max_branches
+        if max_b is not None and max_b > 0:
+            qs = Branch.objects.filter(clinic_id=clinic.id, is_active=True)
+            if exclude_pk is not None:
+                qs = qs.exclude(pk=exclude_pk)
+            current = qs.count()
+            if current >= max_b:
+                raise ValidationError({
+                    'detail': f"{clinic.plan_tier} tarifida filiallar limiti to‘ldi ({current}/{max_b})."
+                })
+
     def perform_create(self, serializer):
         clinic_id = get_clinic_id(self.request)
+        clinic = serializer.validated_data.get('clinic') or (ClinicTenant.objects.filter(pk=clinic_id).first() if clinic_id else None)
+        self._validate_branch_limit(clinic)
         if clinic_id:
             from .storage_calculator import compute_clinic_storage
             st = compute_clinic_storage(clinic_id)
@@ -395,10 +534,22 @@ class BranchViewSet(TenantViewSet):
                 return
         serializer.save()
 
+    def perform_update(self, serializer):
+        instance = serializer.instance
+        new_active = serializer.validated_data.get('is_active', instance.is_active)
+        if new_active and not instance.is_active:
+            self._validate_branch_limit(instance.clinic, exclude_pk=instance.pk)
+        serializer.save()
+
 
 class WorkplaceViewSet(TenantViewSet):
     queryset = Workplace.objects.filter(is_active=True).order_by('id')
     serializer_class = WorkplaceSerializer
+
+    def check_permissions(self, request):
+        super().check_permissions(request)
+        if request.method not in ('GET', 'HEAD', 'OPTIONS'):
+            _require_module(request, 'chairs')
 
     def get_queryset(self):
         qs = super().get_queryset()
@@ -669,6 +820,7 @@ class PatientViewSet(TenantViewSet):
             qs = qs.filter(clinic_id=u.clinic_id)
         elif not is_super:
             return qs.none()
+        qs = scope_patients_queryset(qs, self.request)
         query = self.request.query_params.get('search', None)
         if query and query.strip():
             tokens = query.strip().split()
@@ -678,15 +830,26 @@ class PatientViewSet(TenantViewSet):
 
     def perform_create(self, serializer):
         clinic_id = get_clinic_id(self.request)
+        extra = {}
+        user = self.request.user
+        if getattr(user, 'role', None) == 'doctor' and not serializer.validated_data.get('assigned_doctor'):
+            emp = resolve_employee_for_user(user)
+            if emp:
+                extra['assigned_doctor'] = emp
+                if not serializer.validated_data.get('branch') and emp.branch_id:
+                    extra['branch_id'] = emp.branch_id
+        if 'branch' not in serializer.validated_data and 'branch_id' not in extra:
+            bid = resolve_user_branch_id(user)
+            if bid:
+                extra['branch_id'] = bid
         if clinic_id:
             from .storage_calculator import compute_clinic_storage
             st = compute_clinic_storage(clinic_id)
             if st and st['server']['limit_exceeded']:
                 raise ValidationError({'detail': f"Klinika server xotira limiti to‘ldi ({st['server']['quota_gb']} GB)."})
             if not serializer.validated_data.get('clinic'):
-                serializer.save(clinic_id=clinic_id)
-                return
-        serializer.save()
+                extra['clinic_id'] = clinic_id
+        serializer.save(**extra)
 
     @action(detail=True, methods=['post'], url_path='adjust-balance')
     def adjust_balance(self, request, pk=None):
@@ -725,23 +888,51 @@ class AppointmentViewSet(TenantViewSet):
             patient_id = data.get('patient')
             if patient_id is not None:
                 try:
-                    patient = Patient.objects.filter(id=int(patient_id)).first()
+                    pid_int = int(patient_id)
                 except (ValueError, TypeError):
-                    patient = None
+                    pid_int = None
+                if pid_int is not None:
+                    base_p = Patient.objects.filter(id=pid_int)
+                    if clinic_id:
+                        base_p = base_p.filter(clinic_id=clinic_id)
+                    patient = base_p.first()
+                    if patient and not getattr(request.user, 'is_superuser', False):
+                        allowed = scope_patients_queryset(Patient.objects.filter(pk=patient.pk), request).exists()
+                        if not allowed:
+                            raise PermissionDenied('Bu bemor sizga biriktirilmagan.')
             if patient is None and instance:
                 patient = instance.patient
 
             p_name = (data.get('patient_name') or '').strip()
             p_phone = (data.get('patient_phone') or '').strip()
 
+            doctor = None
+            doctor_id = data.get('doctor')
+            if doctor_id:
+                try:
+                    doctor = Employee.objects.filter(id=int(doctor_id)).first()
+                except (ValueError, TypeError):
+                    doctor = None
+            elif instance and instance.doctor:
+                doctor = instance.doctor
+            if doctor is None:
+                doc_qs = Employee.objects.filter(role='doctor', is_active=True)
+                if clinic_id:
+                    doc_qs = doc_qs.filter(clinic_id=clinic_id)
+                doctor = doc_qs.first()
+
+            target_branch_id = data.get('branch') or (doctor.branch_id if doctor else None)
+
             if patient is None:
                 if clinic_id and p_phone:
-                    patient = Patient.objects.filter(clinic_id=clinic_id, phone=p_phone).first()
+                    patient = scope_patients_queryset(Patient.objects.filter(clinic_id=clinic_id, phone=p_phone), request).first()
                 if patient is None and clinic_id and p_name:
-                    patient = Patient.objects.filter(clinic_id=clinic_id, full_name__iexact=p_name).first()
+                    patient = scope_patients_queryset(Patient.objects.filter(clinic_id=clinic_id, full_name__iexact=p_name), request).first()
                 if patient is None:
                     patient = Patient.objects.create(
                         clinic_id=clinic_id,
+                        branch_id=target_branch_id,
+                        assigned_doctor=doctor,
                         full_name=p_name or 'Yangi bemor',
                         phone=p_phone or '',
                     )
@@ -753,29 +944,40 @@ class AppointmentViewSet(TenantViewSet):
                 if p_phone and patient.phone != p_phone:
                     patient.phone = p_phone
                     update_fields.append('phone')
+                if patient.assigned_doctor_id is None and doctor:
+                    patient.assigned_doctor = doctor
+                    update_fields.append('assigned_doctor')
+                if patient.branch_id is None and target_branch_id:
+                    patient.branch_id = target_branch_id
+                    update_fields.append('branch_id')
                 if update_fields:
                     patient.save(update_fields=update_fields)
 
             data['patient'] = patient.id if patient else None
+            if doctor:
+                data['doctor'] = doctor.id
+                if not data.get('branch') and doctor.branch:
+                    data['branch'] = doctor.branch.id
 
-        doctor = None
-        doctor_id = data.get('doctor')
-        if doctor_id:
-            try:
-                doctor = Employee.objects.filter(id=int(doctor_id)).first()
-            except (ValueError, TypeError):
-                doctor = None
-        elif instance and instance.doctor:
-            doctor = instance.doctor
-        if doctor is None:
-            doc_qs = Employee.objects.filter(role='doctor', is_active=True)
-            if clinic_id:
-                doc_qs = doc_qs.filter(clinic_id=clinic_id)
-            doctor = doc_qs.first()
-        if doctor:
-            data['doctor'] = doctor.id
-            if not data.get('branch') and doctor.branch:
-                data['branch'] = doctor.branch.id
+        if status_val == 'blocked':
+            doctor = None
+            doctor_id = data.get('doctor')
+            if doctor_id:
+                try:
+                    doctor = Employee.objects.filter(id=int(doctor_id)).first()
+                except (ValueError, TypeError):
+                    doctor = None
+            elif instance and instance.doctor:
+                doctor = instance.doctor
+            if doctor is None:
+                doc_qs = Employee.objects.filter(role='doctor', is_active=True)
+                if clinic_id:
+                    doc_qs = doc_qs.filter(clinic_id=clinic_id)
+                doctor = doc_qs.first()
+            if doctor:
+                data['doctor'] = doctor.id
+                if not data.get('branch') and doctor.branch:
+                    data['branch'] = doctor.branch.id
 
         svc_lang = data.get('patient_service_lang') or data.get('service_lang')
         if svc_lang and svc_lang in ('uz', 'ru', 'en') and patient:
@@ -905,6 +1107,7 @@ class AppointmentViewSet(TenantViewSet):
             qs = qs.filter(clinic_id=u.clinic_id)
         elif not is_super:
             return qs.none()
+        qs = scope_appointments_queryset(qs, self.request)
         date_str = self.request.query_params.get('date', None)
         doctor_id = self.request.query_params.get('doctor', None)
         status_filter = self.request.query_params.get('status', None)
@@ -1018,18 +1221,35 @@ class AppointmentViewSet(TenantViewSet):
             if apt.paid_amount >= apt.price and apt.status == 'debt':
                 apt.status, apt.color_code = 'completed', '#64748B'
             apt.save()
+            principal = getattr(request, 'crm_principal', None)
+            op_name = (
+                (request.data.get('operator_name') or '').strip()
+                or getattr(principal, 'full_name', '')
+                or getattr(getattr(request.user, 'account', None), 'full_name', '')
+                or 'Kassir'
+            )
+            try:
+                discount_amt = Decimal(str(request.data.get('discount_amount', '0') or '0'))
+                if not discount_amt.is_finite() or discount_amt < 0:
+                    discount_amt = Decimal('0')
+            except Exception:
+                discount_amt = Decimal('0')
             FinancialTransaction.objects.create(
                 request_id=request_id, clinic=apt.clinic, appointment=apt, branch=apt.branch,
-                patient=apt.patient, doctor=apt.doctor, amount=amount, type='income',
+                patient=apt.patient, doctor=apt.doctor, amount=amount, discount_amount=discount_amt, type='income',
                 category='Оплата приема', payment_method=request.data.get('payment_method', 'Наличные'),
                 cash_register=request.data.get('cash_register', 'cash'),
-                operator_name=getattr(getattr(request.user, 'account', None), 'full_name', '') or 'Kassir',
+                operator_name=op_name,
                 notes=f'Оплата приема #{apt.id}')
         return Response(AppointmentSerializer(apt).data)
 
 class FinancialTransactionViewSet(TenantViewSet):
     queryset = FinancialTransaction.objects.all().select_related('patient', 'appointment', 'doctor', 'technician').order_by('-date')
     serializer_class = FinancialTransactionSerializer
+
+    def check_permissions(self, request):
+        super().check_permissions(request)
+        _require_module(request, 'reports')
 
     def get_queryset(self):
         qs = super().get_queryset()
@@ -1076,6 +1296,10 @@ class ClinicTaskViewSet(TenantViewSet):
     queryset = ClinicTask.objects.all().select_related('assignee', 'patient', 'branch', 'creator').order_by('-created_at')
     serializer_class = ClinicTaskSerializer
 
+    def check_permissions(self, request):
+        super().check_permissions(request)
+        _require_module(request, 'tasks')
+
     def get_queryset(self):
         qs = super().get_queryset()
         clinic_id = get_clinic_id(self.request)
@@ -1118,6 +1342,10 @@ class WarehouseItemViewSet(TenantViewSet):
     queryset = WarehouseItem.objects.all().order_by('name')
     serializer_class = WarehouseItemSerializer
 
+    def check_permissions(self, request):
+        super().check_permissions(request)
+        _require_module(request, 'warehouse')
+
     def get_queryset(self):
         qs = super().get_queryset()
         clinic_id = get_clinic_id(self.request)
@@ -1152,11 +1380,19 @@ class DentalLabOrderViewSet(TenantViewSet):
     queryset = DentalLabOrder.objects.all().select_related('patient', 'doctor').order_by('-created_at')
     serializer_class = DentalLabOrderSerializer
 
+    def check_permissions(self, request):
+        super().check_permissions(request)
+        if getattr(request.user, 'kind', None) != 'technician':
+            _require_module(request, 'lab')
+
     def get_queryset(self):
         qs = super().get_queryset()
         clinic_id = get_clinic_id(self.request)
         if clinic_id:
             qs = qs.filter(clinic_id=clinic_id)
+        if getattr(self.request.user, 'kind', None) != 'technician' and not getattr(self.request.user, 'is_superuser', False):
+            scoped_pats = scope_patients_queryset(Patient.objects.filter(clinic_id=clinic_id) if clinic_id else Patient.objects.all(), self.request)
+            qs = qs.filter(patient__in=scoped_pats)
         clinic = self.request.query_params.get('clinic')
         if clinic:
             qs = qs.filter(Q(clinic_name__icontains=clinic) | Q(clinic_id=clinic_id if clinic_id else -1))
@@ -1221,6 +1457,7 @@ def global_search(request):
     p_qs = Patient.objects.all().order_by('-created_at')
     if clinic_id:
         p_qs = p_qs.filter(clinic_id=clinic_id)
+    p_qs = scope_patients_queryset(p_qs, request)
     for tok in tokens:
         p_qs = p_qs.filter(build_patient_token_q(tok))
     patients = p_qs[:15]
@@ -1228,6 +1465,7 @@ def global_search(request):
     a_qs = Appointment.objects.all().select_related('patient', 'doctor').order_by('-start_time')
     if clinic_id:
         a_qs = a_qs.filter(clinic_id=clinic_id)
+    a_qs = scope_appointments_queryset(a_qs, request)
     for tok in tokens:
         a_qs = a_qs.filter(build_appointment_token_q(tok))
     appointments = a_qs[:15]
@@ -1248,23 +1486,31 @@ def dashboard_stats(request):
         today_appointments = today_appointments.filter(clinic_id=clinic_id)
     if branch_id:
         today_appointments = today_appointments.filter(branch_id=branch_id)
+    today_appointments = scope_appointments_queryset(today_appointments, request)
 
     total_today = today_appointments.count()
     completed_today = today_appointments.filter(status='completed').count()
     in_progress = today_appointments.filter(status='in_progress').count()
 
-    tx_qs = FinancialTransaction.objects.filter(date__date=today)
-    if clinic_id:
-        tx_qs = tx_qs.filter(clinic_id=clinic_id)
-    if branch_id:
-        tx_qs = tx_qs.filter(branch_id=branch_id)
+    clinic = ClinicTenant.objects.filter(pk=clinic_id).first() if clinic_id else None
+    reports_enabled = True if (getattr(request.user, 'is_superuser', False) or not clinic) else is_module_enabled(clinic, 'reports')
 
-    today_income = tx_qs.filter(type='income').aggregate(total=Sum('amount'))['total'] or 0
-    today_expense = tx_qs.filter(type='expense').aggregate(total=Sum('amount'))['total'] or 0
-    
+    if reports_enabled:
+        tx_qs = FinancialTransaction.objects.filter(date__date=today)
+        if clinic_id:
+            tx_qs = tx_qs.filter(clinic_id=clinic_id)
+        if branch_id:
+            tx_qs = tx_qs.filter(branch_id=branch_id)
+        today_income = tx_qs.filter(type='income').aggregate(total=Sum('amount'))['total'] or 0
+        today_expense = tx_qs.filter(type='expense').aggregate(total=Sum('amount'))['total'] or 0
+    else:
+        today_income = 0
+        today_expense = 0
+
     patient_qs = Patient.objects.all()
     if clinic_id:
         patient_qs = patient_qs.filter(clinic_id=clinic_id)
+    patient_qs = scope_patients_queryset(patient_qs, request, clinic=clinic)
     total_patients = patient_qs.count()
 
     task_qs = ClinicTask.objects.filter(status='pending')
@@ -1303,6 +1549,7 @@ def dashboard_stats(request):
         'income_today': float(today_income),
         'expense_today': float(today_expense),
         'cash_balance': float(today_income - today_expense),
+        'reports_enabled': reports_enabled,
         'total_patients': total_patients,
         'pending_tasks': pending_tasks,
         'tasks_badge_count': total_tasks_badge,
@@ -1311,11 +1558,13 @@ def dashboard_stats(request):
 
 @api_view(['GET'])
 def pulse_monitor(request):
+    _require_module(request, 'pulse')
     today = timezone.now().date()
     clinic_id = get_clinic_id(request)
     appointments = Appointment.objects.filter(start_time__date=today)
     if clinic_id:
         appointments = appointments.filter(clinic_id=clinic_id)
+    appointments = scope_appointments_queryset(appointments, request)
     active_now = appointments.filter(status='in_progress')
     waiting = appointments.filter(status='confirmed')
     
@@ -1326,6 +1575,23 @@ def pulse_monitor(request):
         'waiting_patients': AppointmentSerializer(waiting, many=True).data,
         'occupancy_rate': 0 if not appointments.exists() else 78,
     })
+
+def _validate_tech_link(clinic, tech_id, linked_techs):
+    if not is_module_enabled(clinic, 'lab'):
+        return Response({
+            'ok': False,
+            'detail': 'Tarifingizda «Zubnoy laboratoriya» moduli yopiq. Texnik ulash uchun Lab modulini yoqing.',
+            'message': 'Tarifingizda «Zubnoy laboratoriya» moduli yopiq.',
+        }, status=status.HTTP_403_FORBIDDEN)
+    if tech_id not in linked_techs and normalize_plan_tier(clinic.plan_tier) not in ('Pro', 'VIP') and clinic.max_technicians is not None:
+        if len(linked_techs) >= clinic.max_technicians:
+            return Response({
+                'ok': False,
+                'detail': f"{clinic.plan_tier} tarifida zubnoy texniklar limiti to‘ldi ({len(linked_techs)}/{clinic.max_technicians}). Pullik texnik qo‘shish uchun limitni oshiring.",
+                'message': f"Texniklar limiti to‘ldi ({len(linked_techs)}/{clinic.max_technicians}).",
+            }, status=status.HTTP_400_BAD_REQUEST)
+    return None
+
 
 class DentalTechnicianViewSet(TenantViewSet):
     queryset = DentalTechnician.objects.all().order_by('-created_at')
@@ -1376,6 +1642,9 @@ class DentalTechnicianViewSet(TenantViewSet):
         linked_techs = list(clinic.linked_technicians or [])
         tech_clinics = list(tech.linked_clinics or [])
         if action_type == 'link':
+            err = _validate_tech_link(clinic, tech.id, linked_techs)
+            if err is not None:
+                return err
             if tech.id not in linked_techs:
                 linked_techs.append(tech.id)
             if clinic.name not in tech_clinics:
@@ -1469,11 +1738,30 @@ class ClinicTenantViewSet(TenantViewSet):
         if instance and instance.id == 1:
             serializer.save(storage_quota_gb=1, cloud_storage_quota_gb=1, server_storage_quota_gb=1)
         else:
-            cloud_q = serializer.validated_data.get('cloud_storage_quota_gb') or serializer.validated_data.get('storage_quota_gb')
-            if cloud_q is not None:
-                serializer.save(cloud_storage_quota_gb=cloud_q, storage_quota_gb=cloud_q)
-            else:
-                serializer.save()
+            extra = {}
+            vdata = serializer.validated_data
+            if 'cloud_storage_quota_gb' in vdata and vdata['cloud_storage_quota_gb'] is not None:
+                extra['cloud_storage_quota_gb'] = vdata['cloud_storage_quota_gb']
+                extra['storage_quota_gb'] = vdata['cloud_storage_quota_gb']
+            elif 'storage_quota_gb' in vdata and vdata['storage_quota_gb'] is not None:
+                extra['cloud_storage_quota_gb'] = vdata['storage_quota_gb']
+                extra['storage_quota_gb'] = vdata['storage_quota_gb']
+
+            # Keep enabled_modules['auto_reminders'] / ['ai_agent'] synced with model booleans
+            mods = dict(vdata.get('enabled_modules') if 'enabled_modules' in vdata else (instance.enabled_modules or {}))
+            if 'has_auto_reminders' in vdata:
+                mods['auto_reminders'] = bool(vdata['has_auto_reminders'])
+                extra['enabled_modules'] = mods
+            elif 'enabled_modules' in vdata and 'auto_reminders' in mods:
+                extra['has_auto_reminders'] = bool(mods['auto_reminders'])
+
+            if 'has_ai_agent' in vdata:
+                mods['ai_agent'] = bool(vdata['has_ai_agent'])
+                extra['enabled_modules'] = mods
+            elif 'enabled_modules' in vdata and 'ai_agent' in mods:
+                extra['has_ai_agent'] = bool(mods['ai_agent'])
+
+            serializer.save(**extra)
 
     def destroy(self, request, *args, **kwargs):
         if not request.user.is_authenticated or not request.user.is_superuser:
@@ -1562,16 +1850,68 @@ class ClinicTenantViewSet(TenantViewSet):
         if PlatformUser.objects.filter(username__iexact=director_email).exists():
             return Response({'detail': 'Login band.'}, status=400)
         from django.contrib.auth.hashers import make_password
-        clinic = serializer.save()
+
+        # Apply TARIF_PRESETS defaults for fields not explicitly supplied in request.data
+        raw_tier = serializer.validated_data.get('plan_tier') or 'Pro'
+        preset = get_tariff_preset(raw_tier)
+        save_kwargs = {}
+        if preset:
+            req_data = request.data
+            if 'max_doctors' not in req_data:
+                save_kwargs['max_doctors'] = preset['max_doctors']
+            if 'max_branches' not in req_data:
+                save_kwargs['max_branches'] = preset['max_branches']
+            if 'role_limits' not in req_data:
+                save_kwargs['role_limits'] = preset['role_limits']
+            if 'patient_sharing_mode' not in req_data:
+                save_kwargs['patient_sharing_mode'] = preset['patient_sharing_mode']
+            if 'server_storage_quota_gb' not in req_data:
+                save_kwargs['server_storage_quota_gb'] = preset['server_storage_quota_gb']
+            if 'cloud_storage_quota_gb' not in req_data and 'storage_quota_gb' not in req_data:
+                save_kwargs['cloud_storage_quota_gb'] = preset['cloud_storage_quota_gb']
+                save_kwargs['storage_quota_gb'] = preset['cloud_storage_quota_gb']
+            if 'max_technicians' not in req_data:
+                save_kwargs['max_technicians'] = preset['max_technicians']
+            if 'has_auto_reminders' not in req_data:
+                save_kwargs['has_auto_reminders'] = preset['has_auto_reminders']
+            if 'has_ai_agent' not in req_data:
+                save_kwargs['has_ai_agent'] = preset['has_ai_agent']
+            if 'enabled_modules' not in req_data:
+                save_kwargs['enabled_modules'] = preset['enabled_modules']
+
+        from datetime import timedelta
+        from django.utils import timezone as dj_tz
+        today = dj_tz.now().date()
+        cycle = (request.data.get('billing_cycle') or serializer.validated_data.get('billing_cycle') or 'monthly')
+        if not serializer.validated_data.get('subscription_started_at'):
+            save_kwargs['subscription_started_at'] = today
+        if not serializer.validated_data.get('subscription_expires_at'):
+            base_start = save_kwargs.get('subscription_started_at') or serializer.validated_data.get('subscription_started_at') or today
+            save_kwargs['subscription_expires_at'] = base_start + timedelta(days=365 if cycle == 'annual' else 30)
+
+        clinic = serializer.save(**save_kwargs)
+        is_solo = normalize_plan_tier(clinic.plan_tier) == 'Solo'
+        account_role = 'doctor' if is_solo else 'director'
+        if is_solo and not Employee.objects.filter(clinic=clinic, role='doctor').exists():
+            Employee.objects.create(
+                clinic=clinic,
+                username=director_email,
+                password=make_password(director_password),
+                full_name=director_name,
+                role='doctor',
+                specialty='Стоматолог общей практики',
+                can_login=True,
+                is_active=True,
+            )
         # Standart 10 mutaxassislik GLOBAL (clinic=None) — har klinikaga alohida
         # seed qilinmaydi, barchasiga avtomatik ko'rinadi (SpecialtyViewSet.get_queryset).
-        # Create or update PlatformUser for this director
+        # Create or update PlatformUser for this clinic owner (doctor on Solo, director on other plans)
         user, _ = PlatformUser.objects.get_or_create(
             username=director_email,
             defaults={
                 'password': director_password,
                 'full_name': director_name,
-                'role': 'director',
+                'role': account_role,
                 'clinic': clinic,
                 'is_active': True
             }
@@ -1579,7 +1919,7 @@ class ClinicTenantViewSet(TenantViewSet):
         user.password = make_password(director_password)
         user.full_name = director_name
         user.clinic = clinic
-        user.role = 'director'
+        user.role = account_role
         user.is_active = True
         user.save()
 
@@ -1587,7 +1927,7 @@ class ClinicTenantViewSet(TenantViewSet):
         res_data['credentials'] = {
             'email': director_email,
             'password': director_password,
-            'role': 'director',
+            'role': account_role,
             'full_name': director_name,
             'clinic_id': clinic.id,
             'clinic_name': clinic.name
@@ -1661,12 +2001,9 @@ class ClinicTenantViewSet(TenantViewSet):
 
     @action(detail=False, methods=['get'], url_path='my-storage')
     def my_storage(self, request):
-        clinic_id = request.headers.get('X-Clinic-ID') or getattr(request, 'clinic_id', None)
-        if not clinic_id and request.user.is_authenticated and hasattr(request.user, 'clinic') and request.user.clinic:
-            clinic_id = request.user.clinic.id
+        clinic_id = get_clinic_id(request)
         if not clinic_id:
-            clinic = ClinicTenant.objects.first()
-            clinic_id = clinic.id if clinic else 1
+            return Response({'detail': 'Klinika aniqlanmadi.'}, status=400)
         from .storage_calculator import compute_clinic_storage
         info = compute_clinic_storage(clinic_id)
         if not info:
@@ -1727,6 +2064,9 @@ class ClinicTenantViewSet(TenantViewSet):
         tech_clinics = list(tech.linked_clinics or [])
 
         if action_type == 'link':
+            err = _validate_tech_link(clinic, tech.id, linked_techs)
+            if err is not None:
+                return err
             if tech.id not in linked_techs:
                 linked_techs.append(tech.id)
             if clinic.name not in tech_clinics:
@@ -1747,6 +2087,43 @@ class ClinicTenantViewSet(TenantViewSet):
             'clinic': ClinicTenantSerializer(clinic).data,
             'linked_technicians': linked_techs
         })
+
+
+@api_view(['GET', 'POST'])
+def clinic_sharing_mode(request):
+    """Pro/VIP klinika direktori bemor bazasi rejimini ('shared' <-> 'branch') o'zgartiradi."""
+    cid = get_clinic_id(request)
+    if not cid:
+        return Response({'detail': 'Klinika aniqlanmadi.'}, status=400)
+    clinic = ClinicTenant.objects.filter(pk=cid).first()
+    if not clinic:
+        return Response({'detail': 'Klinika topilmadi.'}, status=404)
+
+    if request.method == 'GET':
+        return Response({
+            'ok': True,
+            'patient_sharing_mode': clinic.patient_sharing_mode,
+            'plan_tier': clinic.plan_tier,
+        })
+
+    user = request.user
+    if not getattr(user, 'is_superuser', False) and getattr(user, 'role', None) != 'director':
+        return Response({'detail': 'Faqat klinika direktori bemorlar ko‘rinish rejimini o‘zgartira oladi.'}, status=403)
+
+    norm_tier = normalize_plan_tier(clinic.plan_tier)
+    if norm_tier not in ('Pro', 'VIP') and not is_module_enabled(clinic, 'branches_create'):
+        return Response({'detail': 'Bu sozlama faqat Pro va VIP tariflarida mavjud.'}, status=403)
+
+    mode = request.data.get('patient_sharing_mode')
+    if mode not in ('shared', 'branch'):
+        return Response({'detail': "Rejim 'shared' yoki 'branch' bo‘lishi kerak."}, status=400)
+
+    clinic.patient_sharing_mode = mode
+    clinic.save(update_fields=['patient_sharing_mode'])
+    return Response({
+        'ok': True,
+        'patient_sharing_mode': clinic.patient_sharing_mode,
+    })
 
 
 @api_view(['GET'])
@@ -1848,6 +2225,21 @@ class PatientMediaViewSet(TenantViewSet):
     queryset = PatientMedia.objects.all().order_by('-uploaded_at')
     serializer_class = PatientMediaSerializer
 
+    def _clinic_obj(self, request):
+        cid = get_clinic_id(request)
+        if not cid:
+            return None
+        return ClinicTenant.objects.filter(pk=cid).first()
+
+    def _require_media_kind_enabled(self, request, kind):
+        if getattr(request.user, 'is_superuser', False) or getattr(request.user, 'kind', None) == 'technician':
+            return
+        if kind not in ('foto', 'rentgen', 'skan'):
+            return
+        clinic = self._clinic_obj(request)
+        if clinic and not is_module_enabled(clinic, kind):
+            raise PermissionDenied(f"Tarifingizda «{kind}» moduli yopiq.")
+
     def get_queryset(self):
         if getattr(self.request.user, 'kind', None) == 'technician':
             allowed_patient_ids = DentalLabOrder.objects.filter(
@@ -1865,6 +2257,16 @@ class PatientMediaViewSet(TenantViewSet):
                 qs = qs.filter(clinic_id=u.clinic_id)
             elif not is_super:
                 return qs.none()
+            if not is_super:
+                scoped_pats = scope_patients_queryset(
+                    Patient.objects.filter(clinic_id=clinic_id) if clinic_id else Patient.objects.all(),
+                    self.request,
+                )
+                qs = qs.filter(patient__in=scoped_pats)
+                clinic = self._clinic_obj(self.request)
+                if clinic:
+                    allowed_kinds = [k for k in ('foto', 'rentgen', 'skan') if is_module_enabled(clinic, k)]
+                    qs = qs.filter(kind__in=allowed_kinds)
         patient_id = self.request.query_params.get('patient')
         if patient_id:
             qs = qs.filter(patient_id=patient_id)
@@ -1881,6 +2283,17 @@ class PatientMediaViewSet(TenantViewSet):
         else:
             qs = qs.filter(is_deleted=False)
         return qs
+
+    def list(self, request, *args, **kwargs):
+        kind = request.query_params.get('kind')
+        if kind:
+            self._require_media_kind_enabled(request, kind)
+        return super().list(request, *args, **kwargs)
+
+    def retrieve(self, request, *args, **kwargs):
+        media = self.get_object()
+        self._require_media_kind_enabled(request, media.kind)
+        return super().retrieve(request, *args, **kwargs)
 
     def create(self, request, *args, **kwargs):
         # Media HAR DOIM bemorga biriktiriladi — klinikani BEMORDAN olamiz (eng ishonchli manba).
@@ -1908,9 +2321,15 @@ class PatientMediaViewSet(TenantViewSet):
             raise
 
     def perform_create(self, serializer):
-        from rest_framework.exceptions import ValidationError
+        from rest_framework.exceptions import ValidationError, PermissionDenied
         from django.db import transaction
         clinic_id = get_clinic_id(self.request)
+        kind = serializer.validated_data.get('kind') or self.request.data.get('kind')
+        patient_obj = serializer.validated_data.get('patient')
+        if patient_obj and not getattr(self.request.user, 'is_superuser', False):
+            if not scope_patients_queryset(Patient.objects.filter(pk=patient_obj.pk), self.request).exists():
+                raise PermissionDenied('Bu bemorga fayl yuklash ruxsati yo‘q.')
+        self._require_media_kind_enabled(self.request, kind)
         f = self.request.FILES.get('file')
         if not f:
             raise ValidationError({'file': 'Fayl kerak.'})
@@ -1936,8 +2355,12 @@ class PatientMediaViewSet(TenantViewSet):
                 clinic = ClinicTenant.objects.select_for_update().get(pk=clinic_id)
             except ClinicTenant.DoesNotExist:
                 raise ValidationError({'file': 'Klinika topilmadi.'})
+            if not getattr(self.request.user, 'is_superuser', False) and kind in ('foto', 'rentgen', 'skan') and not is_module_enabled(clinic, kind):
+                raise PermissionDenied(f"Tarifingizda «{kind}» moduli yopiq.")
+            cloud_quota = float(clinic.cloud_storage_quota_gb if clinic.cloud_storage_quota_gb is not None else (clinic.storage_quota_gb if clinic.storage_quota_gb is not None else 0.0))
+            if not getattr(self.request.user, 'is_superuser', False) and cloud_quota <= 0:
+                raise PermissionDenied('Joriy tarifda Cloud (Cloupard) xotirasi 0 GB. Media yuklash bloklangan.')
             total = PatientMedia.objects.filter(clinic_id=clinic_id).aggregate(n=Sum('file_size'))['n'] or 0
-            cloud_quota = float(clinic.cloud_storage_quota_gb if clinic.cloud_storage_quota_gb is not None else (clinic.storage_quota_gb if clinic.storage_quota_gb is not None else 1000.0))
             if total + f.size > cloud_quota * 1024 ** 3:
                 raise ValidationError({'file': f"Klinika Cloud (Cloupard) xotira limiti to‘ldi ({cloud_quota} GB)."})
             # storage_backend tegi PatientMedia.save() ichida avtomatik qo'yiladi (3 tur ham).
@@ -1949,6 +2372,7 @@ class PatientMediaViewSet(TenantViewSet):
         from django.http import FileResponse, HttpResponseRedirect, HttpResponseNotModified
         from .storage import open_media_for_read, media_remote_url
         media = self.get_object()
+        self._require_media_kind_enabled(request, media.kind)
         if not media.file:
             return Response(status=404)
         # VIDEO (remote): Django proksisi orqali oqitish SEKIN va seek (oldinga o'tish)
@@ -1985,6 +2409,7 @@ class PatientMediaViewSet(TenantViewSet):
         URL (brauzer to'g'ridan yuklaydi, Django 57MB tashimaydi). Lokal → proksi yo'li."""
         from .storage import media_remote_url
         media = self.get_object()
+        self._require_media_kind_enabled(request, media.kind)
         if not media.file:
             return Response(status=404)
         url = media_remote_url(media) or f'/api/patient-media/{media.pk}/download/'
@@ -2288,7 +2713,7 @@ def photo_protocol(request):
         clinic_id = int(clinic_id) if clinic_id else None
     except (ValueError, TypeError):
         clinic_id = None
-    patient_id = request.data.get('patient') or request.query_params.get('patient')
+    patient_id = request.data.get('patient') or request.query_params.get('patient') or request.query_params.get('patient_id')
     try:
         patient_id = int(patient_id) if patient_id else None
     except (ValueError, TypeError):
@@ -2305,7 +2730,12 @@ def photo_protocol(request):
         patient_obj = get_object_or_404(Patient, pk=patient_id)
         clinic_id = patient_obj.clinic_id
     else:
-        get_object_or_404(Patient, pk=patient_id, clinic_id=clinic_id)
+        if clinic_id and not getattr(request.user, 'is_superuser', False):
+            clinic_obj = ClinicTenant.objects.filter(pk=clinic_id).first()
+            if clinic_obj and not is_module_enabled(clinic_obj, 'foto'):
+                return Response({'detail': 'Tarifingizda foto-protokol moduli yopiq.'}, status=403)
+        scoped_pats = scope_patients_queryset(Patient.objects.filter(clinic_id=clinic_id), request)
+        get_object_or_404(scoped_pats, pk=patient_id)
 
     def _slot_num(val, default=1):
         try:
@@ -2377,6 +2807,16 @@ def patient_media_presence(request):
     if clinic_id:
         media_qs = media_qs.filter(clinic_id=clinic_id)
         proto_qs = proto_qs.filter(clinic_id=clinic_id)
+        if not getattr(request.user, 'is_superuser', False):
+            scoped_pats = scope_patients_queryset(Patient.objects.filter(clinic_id=clinic_id), request)
+            media_qs = media_qs.filter(patient__in=scoped_pats)
+            proto_qs = proto_qs.filter(patient__in=scoped_pats)
+            clinic_obj = ClinicTenant.objects.filter(pk=clinic_id).first()
+            if clinic_obj:
+                allowed_kinds = [k for k in ('foto', 'rentgen', 'skan') if is_module_enabled(clinic_obj, k)]
+                media_qs = media_qs.filter(kind__in=allowed_kinds)
+                if not is_module_enabled(clinic_obj, 'foto'):
+                    proto_qs = proto_qs.none()
 
     presence = {}
 
@@ -2971,13 +3411,17 @@ def patient_imported_ledger(request, pk):
 
     "To'lovlar" tabidagi ALOHIDA "Excel'dan yuklangan" bo'lim uchun."""
     from .models import Patient, ImportedLedgerEntry
+    clinic_id = get_clinic_id(request)
+    if getattr(request.user, 'is_superuser', False):
+        qs = Patient.objects.all()
+    else:
+        qs = scope_patients_queryset(Patient.objects.filter(clinic_id=clinic_id), request)
     try:
-        patient = Patient.objects.get(pk=pk)
+        patient = qs.get(pk=pk)
     except Patient.DoesNotExist:
         return Response({'detail': 'Bemor topilmadi.'}, status=404)
 
     # Klinika scoping: superadmin bo'lmasa, so'ragan klinika bemor klinikasi bilan mos kelsin
-    clinic_id = get_clinic_id(request)
     if not getattr(request.user, 'is_superuser', False):
         if clinic_id and patient.clinic_id and str(clinic_id) != str(patient.clinic_id):
             return Response({'detail': 'Ruxsat yo‘q.'}, status=403)
@@ -3029,8 +3473,10 @@ def patient_merge_candidates(request, pk):
     Bir xil telefon YOKI bir xil (patronimga chidamli) ism bo'yicha topadi.
     GET /api/patients/<pk>/merge-candidates/"""
     from .models import Patient, ImportedLedgerEntry
+    clinic_id = get_clinic_id(request)
+    qs_pat = Patient.objects.all() if getattr(request.user, 'is_superuser', False) else scope_patients_queryset(Patient.objects.filter(clinic_id=clinic_id), request)
     try:
-        base = Patient.objects.get(pk=pk)
+        base = qs_pat.get(pk=pk)
     except Patient.DoesNotExist:
         return Response({'detail': 'Bemor topilmadi.'}, status=404)
 
@@ -3075,8 +3521,10 @@ def patient_merge(request, pk):
                          ClinicTask, DentalLabOrder, PatientMedia, PhotoProtocol, PatientRecord)
     from .reception_models import ReceptionContact
 
+    clinic_id = get_clinic_id(request)
+    qs_pat = Patient.objects.all() if getattr(request.user, 'is_superuser', False) else scope_patients_queryset(Patient.objects.filter(clinic_id=clinic_id), request)
     try:
-        survivor = Patient.objects.get(pk=pk)
+        survivor = qs_pat.get(pk=pk)
     except Patient.DoesNotExist:
         return Response({'detail': 'Asosiy bemor topilmadi.'}, status=404)
 

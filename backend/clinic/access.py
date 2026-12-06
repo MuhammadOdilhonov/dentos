@@ -86,8 +86,17 @@ class AccountMiddleware:
         if not principal.is_superuser:
             path = request.path
             write = request.method not in ('GET', 'HEAD')
-            if path.startswith(('/api/whatsapp/', '/api/ai-agent/chat/')):
+            if path.startswith('/api/whatsapp/'):
+                from .tariffs import is_module_enabled
+                if account.clinic and not is_module_enabled(account.clinic, 'whatsapp'):
+                    return JsonResponse({'detail': 'Tarifingizda bu modul yopiq.'}, status=403)
                 return JsonResponse({'detail': 'Bu eski integratsiya production uchun yoqilmagan.'}, status=503)
+            if path.startswith('/api/ai-agent/'):
+                from .tariffs import is_module_enabled
+                if account.clinic and not is_module_enabled(account.clinic, 'ai_agent'):
+                    return JsonResponse({'detail': 'Tarifingizda bu modul yopiq.'}, status=403)
+                if path.startswith('/api/ai-agent/chat/'):
+                    return JsonResponse({'detail': 'Bu eski integratsiya production uchun yoqilmagan.'}, status=503)
             if write and (path.startswith('/api/finance/') or path.endswith('/record_payment/')) and principal.role not in ('director', 'deputy_director', 'kassa'):
                 return JsonResponse({'detail': 'Kassa ruxsati kerak.'}, status=403)
             if path.startswith('/api/telegram/') and path not in ('/api/telegram/chat/', '/api/telegram/send/', '/api/telegram/status/') and not path.startswith('/api/telegram/media/') and principal.role not in ('director', 'deputy_director', 'admin'):

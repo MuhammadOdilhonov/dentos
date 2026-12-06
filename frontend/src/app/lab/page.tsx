@@ -132,28 +132,33 @@ export default function DentalLabPage() {
   const [availableTechs, setAvailableTechs] = useState<DentalTechnician[]>([]);
   const [loadingAvailable, setLoadingAvailable] = useState(false);
   const [linkingTechId, setLinkingTechId] = useState<number | null>(null);
+  const [linkError, setLinkError] = useState('');
 
   const handleOpenConnectModal = async () => {
+    setLinkError('');
     setIsConnectModalOpen(true);
     setLoadingAvailable(true);
     try {
       const data = await clinicApi.getAvailableTechnicians();
       setAvailableTechs(data);
-    } catch (e) {
+    } catch (e: any) {
       console.error(e);
+      setLinkError(e?.message || e?.detail || 'Texniklarni yuklashda xatolik');
     } finally {
       setLoadingAvailable(false);
     }
   };
 
   const handleLinkTech = async (techId: number) => {
+    setLinkError('');
     setLinkingTechId(techId);
     try {
       await clinicApi.toggleTechnicianLink(techId, 'link');
       await loadData();
       setIsConnectModalOpen(false);
-    } catch (e) {
+    } catch (e: any) {
       console.error(e);
+      setLinkError(e?.message || e?.detail || 'Tarif limiti tufayli texnik ulab bo‘lmadi');
     } finally {
       setLinkingTechId(null);
     }
@@ -1284,6 +1289,19 @@ export default function DentalLabPage() {
             </div>
 
             <div className="p-6 space-y-3 max-h-[60vh] overflow-y-auto">
+              {linkError && (
+                <div className="rounded-xl bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800 px-3.5 py-2.5 text-xs font-semibold text-rose-700 dark:text-rose-300">
+                  {linkError}
+                </div>
+              )}
+              {user?.role !== 'superadmin' && (
+                <div className="rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 px-3.5 py-2 text-xs text-slate-600 dark:text-slate-300 flex items-center justify-between">
+                  <span>Ulangan texniklar limiti ({user?.planTier || 'Standard'})</span>
+                  <span className="font-bold">
+                    {technicians.length} / {user?.maxTechnicians === null || user?.maxTechnicians === undefined ? 'Cheksiz' : user.maxTechnicians}
+                  </span>
+                </div>
+              )}
               {loadingAvailable ? (
                 <div className="py-12 text-center text-slate-400 text-xs flex flex-col items-center gap-2">
                   <div className="w-6 h-6 border-2 border-blue-600 border-t-transparent rounded-full animate-spin" />

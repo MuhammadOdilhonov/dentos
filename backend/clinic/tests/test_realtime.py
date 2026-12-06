@@ -125,3 +125,28 @@ class RealtimeVersionTests(TestCase):
         self.assertEqual(rec.value[0]['status'], 'no_show')
         self.assertEqual(rec.value[0]['deleted_by'], 'User A')
         self.assertEqual(rec.value[0]['treatment_notes'], 'Kelmadi test')
+
+    def test_employee_avatar_uploads_to_local_disk(self):
+        import tempfile
+        from django.core.files.uploadedfile import SimpleUploadedFile
+        from django.test import override_settings
+        client = self._login_a()
+        with tempfile.TemporaryDirectory() as tmpdir:
+            with override_settings(MEDIA_ROOT=tmpdir):
+                img = SimpleUploadedFile('doc.png', b'\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR', content_type='image/png')
+                res = client.post(
+                    f'/api/employees/{self.doc_a.id}/upload-avatar/',
+                    {'file': img},
+                    format='multipart',
+                    HTTP_X_CLINIC_ID=str(self.clinic_a.id),
+                    **WRITE,
+                )
+                self.assertEqual(res.status_code, 200, res.content)
+                self.assertIn(f'/api/employees/{self.doc_a.id}/avatar/', res.data['avatar'])
+
+                get_res = client.get(
+                    f'/api/employees/{self.doc_a.id}/avatar/',
+                    HTTP_X_CLINIC_ID=str(self.clinic_a.id),
+                )
+                self.assertEqual(get_res.status_code, 200)
+                get_res.close()

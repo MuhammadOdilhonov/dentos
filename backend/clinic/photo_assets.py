@@ -3,12 +3,18 @@ import base64
 import hashlib
 import re
 from django.core.files.base import ContentFile
-from rest_framework.exceptions import ValidationError
+from rest_framework.exceptions import ValidationError, PermissionDenied
 from .models import PatientMedia
 
 def persist_images(doc, patient_id, clinic_id):
     if not isinstance(doc, list):
         raise ValidationError({'doc': 'Slaydlar ro‘yxati kerak.'})
+    if clinic_id:
+        from .models import ClinicTenant
+        from .tariffs import is_module_enabled
+        c = ClinicTenant.objects.filter(pk=clinic_id).first()
+        if c and not is_module_enabled(c, 'foto'):
+            raise PermissionDenied('Tarifingizda foto moduli yopiq.')
     def visit(value):
         if isinstance(value, list):
             return [visit(item) for item in value]
@@ -45,7 +51,9 @@ def persist_images(doc, patient_id, clinic_id):
                 with transaction.atomic():
                     clinic = ClinicTenant.objects.select_for_update().get(pk=clinic_id)
                     total = PatientMedia.objects.filter(clinic_id=clinic_id).aggregate(n=Sum('file_size'))['n'] or 0
-                    cloud_quota = float(clinic.cloud_storage_quota_gb if clinic.cloud_storage_quota_gb is not None else (clinic.storage_quota_gb if clinic.storage_quota_gb is not None else 1000.0))
+                    cloud_quota = float(clinic.cloud_storage_quota_gb if clinic.cloud_storage_quota_gb is not None else (clinic.storage_quota_gb if clinic.storage_quota_gb is not None else 0.0))
+                    if cloud_quota <= 0:
+                        raise PermissionDenied('Joriy tarifda Cloud (Cloupard) xotirasi 0 GB. Media yuklash bloklangan.')
                     if total + len(raw) > cloud_quota * 1024 ** 3:
                         raise ValidationError({'doc': f"Klinika Cloud (Cloupard) xotira limiti to‘ldi ({cloud_quota} GB)."})
                     media = PatientMedia.objects.create(patient_id=patient_id, clinic_id=clinic_id, kind='foto',

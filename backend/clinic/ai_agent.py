@@ -838,11 +838,16 @@ def ai_chat_message(request):
     Executes AI consultant reasoning, auto-replies, and creates appointment if requested.
     """
     from .views import get_clinic_id
+    from .tariffs import is_module_enabled
     clinic_id = get_clinic_id(request)
     try:
         clinic_id = int(clinic_id)
     except (ValueError, TypeError):
         return Response({'detail': 'Klinika kerak.'}, status=400)
+
+    clinic = ClinicTenant.objects.filter(id=clinic_id).first()
+    if clinic and not getattr(request.user, 'is_superuser', False) and not is_module_enabled(clinic, 'ai_agent'):
+        return Response({'detail': 'Tarifingizda bu modul yopiq.'}, status=403)
 
     phone = request.data.get('phone', '+998 90 123 45 67')
     message = request.data.get('message', '')
@@ -862,6 +867,7 @@ def ai_agent_settings(request):
     POST: updates them.
     """
     from .views import get_clinic_id
+    from .tariffs import is_module_enabled
     clinic_id = get_clinic_id(request)
     try:
         clinic_id = int(clinic_id)
@@ -871,6 +877,9 @@ def ai_agent_settings(request):
     clinic = ClinicTenant.objects.filter(id=clinic_id).first()
     if not clinic:
         return Response({'ok': False, 'message': 'Clinic not found'}, status=404)
+
+    if not getattr(request.user, 'is_superuser', False) and not is_module_enabled(clinic, 'ai_agent'):
+        return Response({'detail': 'Tarifingizda bu modul yopiq.'}, status=403)
 
     if request.method == 'GET':
         ctx = get_clinic_ai_context(clinic_id)
@@ -885,10 +894,11 @@ def ai_agent_settings(request):
 
     # POST
     data = request.data
-    if 'has_ai_agent' in data:
-        clinic.has_ai_agent = bool(data['has_ai_agent'])
-    if 'has_auto_reminders' in data:
-        clinic.has_auto_reminders = bool(data['has_auto_reminders'])
+    if getattr(request.user, 'is_superuser', False):
+        if 'has_ai_agent' in data:
+            clinic.has_ai_agent = bool(data['has_ai_agent'])
+        if 'has_auto_reminders' in data:
+            clinic.has_auto_reminders = bool(data['has_auto_reminders'])
     if 'ai_agent_settings' in data:
         curr = clinic.ai_agent_settings or {}
         if isinstance(data['ai_agent_settings'], dict):

@@ -35,7 +35,7 @@ import {
   Box
 } from 'lucide-react';
 import { useAuth, UserRole } from '../lib/auth';
-import { isNavBlocked } from '../lib/modules';
+import { isNavBlocked, isModuleEnabled, isSoloPlan } from '../lib/modules';
 import { useI18n } from '../lib/i18n';
 import { clinicApi } from '../lib/api';
 import { Employee, ClinicTask } from '../lib/types';
@@ -91,7 +91,7 @@ const patientsSubItems: SubNavItemDef[] = [
 
 export default function Sidebar() {
   const pathname = usePathname();
-  const { user, logout } = useAuth();
+  const { user, isInitialized, logout } = useAuth();
   const { language, tr } = useI18n();
 
   // Collapsible state (ichiga kirganda / yoyilganda)
@@ -132,10 +132,10 @@ export default function Sidebar() {
   const isDirectorOrDeputy = userRole === 'director' || userRole === 'deputy_director';
 
   const [doctorStaffId, setDoctorStaffId] = useState<number>(1);
-  const [pendingTaskCount, setPendingTaskCount] = useState<number>(4);
+  const [pendingTaskCount, setPendingTaskCount] = useState<number>(0);
 
   useEffect(() => {
-    if (!user) return;
+    if (!isInitialized || !user) return;
     if (userRole === 'doctor') {
       clinicApi.getEmployees().then((emps: Employee[]) => {
         const match = emps.find(
@@ -153,15 +153,15 @@ export default function Sidebar() {
       });
     }
 
-    if (userRole !== 'technician' && userRole !== 'superadmin') {
+    if (userRole !== 'technician' && userRole !== 'superadmin' && isModuleEnabled(user, 'tasks')) {
       clinicApi.getTasks().then((tsks: ClinicTask[]) => {
         const pCount = tsks.filter((t: ClinicTask) => t.status === 'pending').length;
         setPendingTaskCount(pCount);
-      });
+      }).catch(() => setPendingTaskCount(0));
     } else {
       setPendingTaskCount(0);
     }
-  }, [user, userRole]);
+  }, [user, userRole, isInitialized]);
 
   // Role metadata (badges & quick actions)
   const roleMeta: Record<
@@ -377,13 +377,13 @@ export default function Sidebar() {
       allowedRoles: ['director', 'deputy_director']
     },
 
-    // Naryadlar (Direktor va Deputy)
+    // Naryadlar (Direktor, Deputy va Solo doktor uchun shaxsiy xizmat narxlari)
     {
       key: 'naryads',
       customTitle: 'sidebarnav.labOrders2',
       href: '/naryads',
       icon: FileSpreadsheet,
-      allowedRoles: ['director', 'deputy_director']
+      allowedRoles: isSoloPlan(user) ? ['director', 'deputy_director', 'doctor'] : ['director', 'deputy_director']
     },
 
     // Omborxona (Direktor, Deputy, Admin, Kassa)
@@ -433,13 +433,13 @@ export default function Sidebar() {
       allowedRoles: ['director', 'deputy_director']
     },
 
-    // Sozlamalar (Direktor va Deputy)
+    // Sozlamalar (Direktor, Deputy va Solo doktor uchun Tarif va Profil)
     {
       key: 'settings',
-      customTitle: 'sidebarnav.clinicSettings',
-      href: '/settings',
+      customTitle: isSoloPlan(user) ? 'Tarif va Sozlamalar' : 'sidebarnav.clinicSettings',
+      href: isSoloPlan(user) ? '/settings?tab=tariff' : '/settings',
       icon: Settings,
-      allowedRoles: ['director', 'deputy_director']
+      allowedRoles: isSoloPlan(user) ? ['director', 'deputy_director', 'doctor'] : ['director', 'deputy_director']
     }
   ];
 
@@ -460,7 +460,7 @@ export default function Sidebar() {
   const visiblePatientsSubItems = patientsSubItems.filter((sub) => !isNavBlocked(user, sub.key));
   const showHelp = helpItem.allowedRoles.includes(userRole);
 
-  const getTitle = (key: string) => tr(key);
+  const getTitle = (key: string) => (key.includes('.') ? tr(key) : key);
 
   const renderItem = (item: NavItemDef) => {
     let isActive = false;

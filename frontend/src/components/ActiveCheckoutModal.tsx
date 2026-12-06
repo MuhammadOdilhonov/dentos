@@ -44,6 +44,7 @@ interface ActiveCheckoutModalProps {
     paidAmount: number;        // real money paid (cash/card/…)
     balanceApplied: number;    // prepayment consumed from the patient balance
     debtAmount: number;        // remaining unpaid -> becomes debt
+    discountAmount?: number;   // discount applied at checkout
     payments: { method: string; amount: number }[];
     closedBy: string;          // yakunlagan xodim ismi (masalan "Jasur Usmonov")
     closedByRole: string;      // yakunlagan xodim roli (director / kassa / ...)
@@ -326,6 +327,7 @@ export const ActiveCheckoutModal: React.FC<ActiveCheckoutModalProps> = ({
       paidAmount: paidByMethods,
       balanceApplied,
       debtAmount,
+      discountAmount: Math.max(0, subtotal - finalTotal),
       payments: payments.filter(p => p.amount > 0),
       closedBy: user?.name || (tk('k_34')),
       closedByRole: user?.role || ''

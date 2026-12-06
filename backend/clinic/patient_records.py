@@ -52,14 +52,21 @@ def _write_section(patient, section, value, expected_version, attempts=8):
 @api_view(['GET', 'PUT'])
 def patient_record(request, patient_id):
     from .views import get_clinic_id
+    from .tariffs import scope_patients_queryset, is_module_enabled
     cid = get_clinic_id(request)
-    patient = get_object_or_404(Patient, pk=patient_id, clinic_id=cid)
+    qs = scope_patients_queryset(Patient.objects.filter(clinic_id=cid), request)
+    patient = get_object_or_404(qs, pk=patient_id)
     if request.method == 'GET':
         rows = PatientRecord.objects.filter(patient=patient)
         return Response({row.section: {'value': row.value, 'version': row.version} for row in rows})
     section = request.data.get('section')
     if section not in SECTIONS:
         return Response({'detail': 'Noma’lum bo‘lim.'}, status=400)
+    if not getattr(request.user, 'is_superuser', False) and patient.clinic:
+        if section == 'xrays' and not is_module_enabled(patient.clinic, 'rentgen'):
+            return Response({'detail': 'Tarifingizda Rentgen moduli yopiq.'}, status=403)
+        if section == 'scan' and not is_module_enabled(patient.clinic, 'skan'):
+            return Response({'detail': 'Tarifingizda 3D Skan moduli yopiq.'}, status=403)
     value = request.data.get('value')
     if not isinstance(value, (list, dict)):
         return Response({'detail': 'JSON ro‘yxat yoki obyekt kerak.'}, status=400)

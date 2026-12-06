@@ -39,12 +39,14 @@ import {
   Edit3,
   X,
   Check,
-  MapPin
+  MapPin,
+  Lock
 } from 'lucide-react';
 import { useAuth } from '../lib/auth';
+import { isModuleEnabled } from '../lib/modules';
 
 export default function DirectorDashboard() {
-  const { user } = useAuth();
+  const { user, isInitialized } = useAuth();
   // Direktor o'rinbosari (deputy) oylik moliyaviy rejani FAQAT KO'RADI — yoza/tahrirlay olmaydi.
   const isDeputy = user?.role === 'deputy_director';
   // Administrator/kassa (reception) MOLIYAVIY va analitik ko'rsatkichlarni KO'RMAYDI:
@@ -182,6 +184,7 @@ export default function DirectorDashboard() {
   useEffect(() => {
     if (typeof window === 'undefined') return;
     if (isDeputy) return; // deputy rejani tahrirlamaydi — modal avto-ochilmaydi
+    if (!isModuleEnabled(user, 'reports')) return;
     if (!planLoaded) return; // BAZADAN reja yuklanmaguncha kutamiz (aks holda bekorga ochiladi)
     // Joriy oy uchun reja qiymati bormi? (backenddan state'ga yuklangan)
     const hasPlan = branches.length > 0
@@ -351,18 +354,23 @@ export default function DirectorDashboard() {
   };
 
   const l = txt[language as 'uz' | 'ru' | 'en'] || txt.uz;
+  const L = useCallback((uz: string, ru: string, en: string) => (language === 'ru' ? ru : language === 'en' ? en : uz), [language]);
 
   // Load all data from API / Database / LocalStorage
   const loadDashboardData = useCallback(async () => {
+    if (!isInitialized) return;
     setIsRefreshing(true);
     try {
+      const canReports = isModuleEnabled(user, 'reports');
+      const canWarehouse = isModuleEnabled(user, 'warehouse');
+      const canLab = isModuleEnabled(user, 'lab');
       const [txs, apts, pts, emps, wh, labs, brs, wps] = await Promise.all([
-        clinicApi.getTransactions(currentBranchId || undefined),
+        canReports ? clinicApi.getTransactions(currentBranchId || undefined) : Promise.resolve([]),
         clinicApi.getAppointments(undefined, currentBranchId || undefined),
         clinicApi.getPatients(),
         clinicApi.getEmployees(currentBranchId || undefined),
-        clinicApi.getWarehouse(),
-        clinicApi.getLabOrders(),
+        canWarehouse ? clinicApi.getWarehouse() : Promise.resolve([]),
+        canLab ? clinicApi.getLabOrders() : Promise.resolve([]),
         clinicApi.getBranches(),
         clinicApi.getWorkplaces(currentBranchId || undefined)
       ]);
@@ -388,7 +396,7 @@ export default function DirectorDashboard() {
       setLoading(false);
       setIsRefreshing(false);
     }
-  }, [currentBranchId]);
+  }, [currentBranchId, isInitialized, user]);
 
   useEffect(() => {
     loadDashboardData();
@@ -500,6 +508,13 @@ export default function DirectorDashboard() {
     []
   );
 
+  const isRefundTx = useCallback((tx: FinancialTransaction) => {
+    if (tx.type !== 'expense') return false;
+    const cat = (tx.category || '').toLowerCase();
+    const notes = (tx.notes || '').toLowerCase();
+    return cat.includes('возврат') || notes.includes("qaytarilgan to'lov") || notes.includes('qaytarilgan to‘lov');
+  }, []);
+
   // Filtered transactions for the chosen period
   const periodTransactions = useMemo(() => {
     return transactions.filter((tx) => isDateInPeriod(tx.date, period));
@@ -510,22 +525,39 @@ export default function DirectorDashboard() {
     return periodTransactions.filter((tx) => tx.type === 'income');
   }, [periodTransactions]);
 
-  // Expense transactions
+  // Refund transactions ("atkaz" / "qaytarish" — subtracted from revenue, NOT counted as clinic expense)
+  const periodRefunds = useMemo(() => {
+    return periodTransactions.filter((tx) => isRefundTx(tx));
+  }, [periodTransactions, isRefundTx]);
+
+  // Real expense transactions (excludes refunds)
   const periodExpenses = useMemo(() => {
-    return periodTransactions.filter((tx) => tx.type === 'expense');
-  }, [periodTransactions]);
+    return periodTransactions.filter((tx) => tx.type === 'expense' && !isRefundTx(tx));
+  }, [periodTransactions, isRefundTx]);
 
   // Filtered appointments for the chosen period
   const periodAppointments = useMemo(() => {
     return appointments.filter((apt) => isDateInPeriod(apt.start_time, period));
   }, [appointments, period, isDateInPeriod]);
 
-  // 1. Total Revenue
-  const totalRevenue = useMemo(() => {
-    return periodIncomes.reduce((acc, tx) => acc + (Number(tx.amount) || 0), 0);
-  }, [periodIncomes]);
+  const totalRefunds = useMemo(() => {
+    return periodRefunds.reduce((acc, tx) => acc + (Number(tx.amount) || 0), 0);
+  }, [periodRefunds]);
 
-  // 2. Total Expenses
+  // 1. Total Revenue (net of payment refunds/atkaz)
+  const totalRevenue = useMemo(() => {
+    const gross = periodIncomes.reduce((acc, tx) => acc + (Number(tx.amount) || 0), 0);
+    return Math.max(0, gross - totalRefunds);
+  }, [periodIncomes, totalRefunds]);
+
+  // Net discounts given (income discounts minus reversed discounts)
+  const totalDiscount = useMemo(() => {
+    const grossDisc = periodIncomes.reduce((acc, tx) => acc + (Number(tx.discount_amount) || 0), 0);
+    const revDisc = periodRefunds.reduce((acc, tx) => acc + (Number(tx.discount_amount) || 0), 0);
+    return Math.max(0, grossDisc - revDisc);
+  }, [periodIncomes, periodRefunds]);
+
+  // 2. Total Real Expenses (excludes refunds)
   const totalExpenses = useMemo(() => {
     return periodExpenses.reduce((acc, tx) => acc + (Number(tx.amount) || 0), 0);
   }, [periodExpenses]);
@@ -581,7 +613,13 @@ export default function DirectorDashboard() {
   // 8. Monthly Plan Progress
   const monthlyPlanStats = useMemo(() => {
     const monthTxs = transactions.filter((tx) => tx.type === 'income' && isDateInPeriod(tx.date, 'month'));
-    const monthActual = monthTxs.reduce((acc, tx) => acc + (Number(tx.amount) || 0), 0) || totalRevenue;
+    const monthRefunds = transactions.filter((tx) => isRefundTx(tx) && isDateInPeriod(tx.date, 'month'));
+    const netMonth = Math.max(
+      0,
+      monthTxs.reduce((acc, tx) => acc + (Number(tx.amount) || 0), 0) -
+        monthRefunds.reduce((acc, tx) => acc + (Number(tx.amount) || 0), 0)
+    );
+    const monthActual = monthTxs.length > 0 ? netMonth : totalRevenue;
     const target = monthlyPlanTarget;
     const percent = target > 0 ? Math.min(100, Math.max(0, Math.round((monthActual / target) * 100))) : 0;
     const remaining = Math.max(0, target - monthActual);
@@ -597,19 +635,19 @@ export default function DirectorDashboard() {
       remaining: Number(remaining) || 0,
       daysLeft
     };
-  }, [transactions, isDateInPeriod, totalRevenue, monthlyPlanTarget]);
+  }, [transactions, isDateInPeriod, isRefundTx, totalRevenue, monthlyPlanTarget]);
 
-  // 9. Payment Methods Breakdown (Cash, Terminal, Online, Bank Transfer)
+  // 9. Payment Methods Breakdown (Cash, Terminal, Online, Bank Transfer — net of refunds)
   const paymentBreakdown = useMemo(() => {
     let cash = 0;
     let terminal = 0;
     let online = 0;
     let transfer = 0;
 
-    periodIncomes.forEach((tx) => {
+    const addBucket = (tx: FinancialTransaction, sign: 1 | -1) => {
       const pm = (tx.payment_method || '').toLowerCase();
       const cr = (tx.cash_register || '').toLowerCase();
-      const amt = Number(tx.amount) || 0;
+      const amt = (Number(tx.amount) || 0) * sign;
 
       if (pm.includes('naqd') || pm.includes('налич') || cr === 'cash') {
         cash += amt;
@@ -620,7 +658,15 @@ export default function DirectorDashboard() {
       } else {
         transfer += amt;
       }
-    });
+    };
+
+    periodIncomes.forEach((tx) => addBucket(tx, 1));
+    periodRefunds.forEach((tx) => addBucket(tx, -1));
+
+    cash = Math.max(0, cash);
+    terminal = Math.max(0, terminal);
+    online = Math.max(0, online);
+    transfer = Math.max(0, transfer);
 
     // If period has zero incomes, show 0 UZS cleanly
     const sum = cash + terminal + online + transfer;
@@ -632,7 +678,7 @@ export default function DirectorDashboard() {
       { label: l.onlinePay, amount: online, percent: calcPercent(online), color: 'bg-indigo-500' },
       { label: l.transfer, amount: transfer, percent: calcPercent(transfer), color: 'bg-amber-500' }
     ];
-  }, [periodIncomes, l]);
+  }, [periodIncomes, periodRefunds, l]);
 
   // 10. Doctor Performance Ranking Table (Target auto-distributed from Monthly Plan)
   const doctorPerformance = useMemo(() => {
@@ -888,11 +934,18 @@ export default function DirectorDashboard() {
     }
 
     const branchData = branches.map((br) => {
-      // 1. Tushum (Incomes for this branch)
+      // 1. Tushum (Incomes minus refunds/atkaz for this branch)
       const brIncomes = periodTransactions.filter(
         (tx) => tx.type === 'income' && ((tx as any).branch === br.id || (tx as any).branch_name === br.name)
       );
-      const brRevenue = brIncomes.reduce((s, tx) => s + (Number(tx.amount) || 0), 0);
+      const brRefunds = periodTransactions.filter(
+        (tx) => isRefundTx(tx) && ((tx as any).branch === br.id || (tx as any).branch_name === br.name)
+      );
+      const brRevenue = Math.max(
+        0,
+        brIncomes.reduce((s, tx) => s + (Number(tx.amount) || 0), 0) -
+          brRefunds.reduce((s, tx) => s + (Number(tx.amount) || 0), 0)
+      );
 
       // 2. Shifokorlar ulushi (35% commission)
       const docShare = Math.round(brRevenue * 0.35);
@@ -904,9 +957,9 @@ export default function DirectorDashboard() {
       // 4. Sarf materiallari / Ombor (Consumables - 8%)
       const consumables = Math.round(brRevenue * 0.08);
 
-      // 5. Operatsion xarajatlar (Ijara, kommunal, boshqaruv)
+      // 5. Operatsion xarajatlar (real expenses only, excluding refunds)
       const brExpenses = periodTransactions.filter(
-        (tx) => tx.type === 'expense' && ((tx as any).branch === br.id || (tx as any).branch_name === br.name)
+        (tx) => tx.type === 'expense' && !isRefundTx(tx) && ((tx as any).branch === br.id || (tx as any).branch_name === br.name)
       );
       const opExpenses = brExpenses.reduce((s, tx) => s + (Number(tx.amount) || 0), 0);
 
@@ -982,9 +1035,11 @@ export default function DirectorDashboard() {
       title: l.totalRevTitle,
       value: formatMoney(totalRevenue),
       currency: 'UZS',
-      change: `+${periodIncomes.length} ta kirim`,
+      change: totalDiscount > 0 ? `${L('Skidka', 'Скидка', 'Discount')}: ${formatMoney(totalDiscount)}` : `+${periodIncomes.length} ${L('ta kirim', 'приходов', 'incomes')}`,
       isPositive: true,
-      sub: `${formatPercent(monthlyPlanStats.percent)}% oylik rejadan bajarildi`,
+      sub: totalRefunds > 0
+        ? `${L('Atkaz ayrildi', 'Вычтен возврат', 'Refunds deducted')}: −${formatMoney(totalRefunds)} UZS`
+        : `${formatPercent(monthlyPlanStats.percent)}% ${L('oylik rejadan bajarildi', 'от месячного плана', 'of monthly plan')}`,
       finance: true,
       icon: DollarSign,
       iconBg: 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
@@ -993,9 +1048,9 @@ export default function DirectorDashboard() {
       title: l.netProfitTitle,
       value: formatMoney(netProfit),
       currency: 'UZS',
-      change: `${formatPercent(profitMargin)}% marja`,
+      change: `${formatPercent(profitMargin)}% ${L('marja', 'маржа', 'margin')}`,
       isPositive: netProfit >= 0,
-      sub: `Rasxod: ${formatMoney(totalExpenses)} UZS`,
+      sub: `${L('Chiqim', 'Расходы', 'Expenses')}: ${formatMoney(totalExpenses)} UZS`,
       finance: true,
       icon: TrendingUp,
       iconBg: 'bg-sky-500/15 text-sky-600 dark:text-sky-400'
@@ -1003,10 +1058,10 @@ export default function DirectorDashboard() {
     {
       title: l.todayVisitsTitle,
       value: totalVisitsCount.toString(),
-      currency: 'ta',
-      change: `${completedVisits} yakunlandi`,
+      currency: L('ta', 'виз.', 'visits'),
+      change: `${completedVisits} ${L('yakunlandi', 'завершено', 'completed')}`,
       isPositive: true,
-      sub: `${inChairVisits} stulda • ${waitingVisits} kutilmoqda`,
+      sub: `${inChairVisits} ${L('stulda', 'в кресле', 'in chair')} • ${waitingVisits} ${L('kutilmoqda', 'ожидают', 'waiting')}`,
       finance: true,
       icon: Calendar,
       iconBg: 'bg-indigo-500/15 text-indigo-600 dark:text-indigo-400'
@@ -1014,10 +1069,10 @@ export default function DirectorDashboard() {
     {
       title: l.newPatientsTitle,
       value: newPatientsCount.toString(),
-      currency: 'bemor',
-      change: `Baza: ${patients.length}`,
+      currency: L('bemor', 'пац.', 'pts'),
+      change: `${L('Baza', 'База', 'Base')}: ${patients.length}`,
       isPositive: true,
-      sub: `Jami ro‘yxatda: ${patients.length} nafar bemor`,
+      sub: `${L('Jami ro‘yxatda', 'Всего в базе', 'Total registered')}: ${patients.length}`,
       icon: Users,
       iconBg: 'bg-blue-500/15 text-blue-600 dark:text-blue-400'
     },
@@ -1025,9 +1080,9 @@ export default function DirectorDashboard() {
       title: l.avgCheckTitle,
       value: formatMoney(avgCheck),
       currency: 'UZS',
-      change: avgCheck > 500000 ? 'Yuqori' : 'Standart',
+      change: avgCheck > 500000 ? L('Yuqori', 'Высокий', 'High') : L('Standart', 'Стандарт', 'Standard'),
       isPositive: true,
-      sub: `Bemor boshiga tushum: ${formatMoney(avgCheck)} UZS`,
+      sub: `${L('Bemor boshiga tushum', 'Средний чек на пациента', 'Revenue per visit')}: ${formatMoney(avgCheck)} UZS`,
       finance: true,
       icon: CreditCard,
       iconBg: 'bg-purple-500/15 text-purple-600 dark:text-purple-400'
@@ -1036,9 +1091,9 @@ export default function DirectorDashboard() {
       title: l.debtTitle,
       value: formatMoney(debtStats.totalDebt),
       currency: 'UZS',
-      change: `${debtStats.count} bemor`,
+      change: `${debtStats.count} ${L('bemor', 'пац.', 'pts')}`,
       isPositive: false,
-      sub: `${debtStats.count} nafar bemorda qarzdorlik bor`,
+      sub: `${debtStats.count} ${L('nafar bemorda qarzdorlik bor', 'пациентов с задолженностью', 'patients with balance due')}`,
       finance: true,
       icon: AlertCircle,
       iconBg: 'bg-rose-500/15 text-rose-600 dark:text-rose-400'
@@ -1245,7 +1300,7 @@ export default function DirectorDashboard() {
           <div className="flex items-center space-x-2">
             <Sparkles className="w-4 h-4 text-amber-500" />
             <h3 className="text-sm font-bold text-slate-900 dark:text-white">
-              {l.monthlyPlanTitle} {branches.length > 0 ? (currentBranch ? `(${currentBranch.name})` : '(Umumiy barcha filiallar)') : '(Klinika rejasi)'}
+              {l.monthlyPlanTitle} {branches.length > 0 ? (currentBranch ? `(${currentBranch.name})` : L('(Umumiy barcha filiallar)', '(Все филиалы)', '(All branches)')) : L('(Klinika rejasi)', '(План клиники)', '(Clinic plan)')}
             </h3>
             {!isDeputy && (
             <button
@@ -1255,11 +1310,11 @@ export default function DirectorDashboard() {
                 setIsPlanModalOpen(true);
               }}
               className="p-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-[#0F172A] text-slate-400 hover:text-blue-600 dark:hover:text-sky-400 border border-transparent hover:border-slate-200 dark:hover:border-[#334155] transition flex items-center space-x-1"
-              title="Oylik moliyaviy rejani sozlash"
+              title={L('Oylik moliyaviy rejani sozlash', 'Настроить месячный финансовый план', 'Configure monthly financial plan')}
             >
               <Edit3 className="w-3.5 h-3.5" />
               <span className="text-[11px] font-semibold text-blue-600 dark:text-sky-400 sm:inline hidden">
-                {monthlyPlanStats.target > 0 ? "Rejani tahrirlash" : "Rejani kiritish"}
+                {monthlyPlanStats.target > 0 ? L('Rejani tahrirlash', 'Изменить план', 'Edit plan') : L('Rejani kiritish', 'Задать план', 'Set plan')}
               </span>
             </button>
             )}
@@ -1268,7 +1323,7 @@ export default function DirectorDashboard() {
             {monthlyPlanStats.target > 0 ? (
               <>
                 <span className="text-slate-600 dark:text-slate-300">
-                  Reja: <strong className="text-slate-900 dark:text-white font-mono">{formatMoney(monthlyPlanStats.target)} UZS</strong>
+                  {L('Reja', 'План', 'Plan')}: <strong className="text-slate-900 dark:text-white font-mono">{formatMoney(monthlyPlanStats.target)} UZS</strong>
                 </span>
                 <span className="text-slate-400 dark:text-slate-500 hidden sm:inline">•</span>
                 <span className="text-emerald-600 dark:text-emerald-400">
@@ -1285,7 +1340,7 @@ export default function DirectorDashboard() {
             ) : isDeputy ? (
               <span className="text-slate-500 dark:text-slate-400 font-semibold flex items-center gap-1.5">
                 <AlertCircle className="w-4 h-4 shrink-0" />
-                <span>Oylik moliyaviy reja hali belgilanmagan (rejani direktor kiritadi)</span>
+                <span>{L('Oylik moliyaviy reja hali belgilanmagan (rejani direktor kiritadi)', 'Месячный финансовый план ещё не задан (задаёт директор)', 'Monthly financial plan not set yet (set by director)')}</span>
               </span>
             ) : (
               <button
@@ -1297,7 +1352,7 @@ export default function DirectorDashboard() {
                 className="text-amber-600 dark:text-amber-400 hover:underline font-semibold flex items-center gap-1.5"
               >
                 <AlertCircle className="w-4 h-4 shrink-0" />
-                <span>Oylik moliyaviy reja belgilanmagan — «Rejani kiritish» orqali belgilang</span>
+                <span>{L('Oylik moliyaviy reja belgilanmagan — «Rejani kiritish» orqali belgilang', 'Месячный план не задан — нажмите «Задать план»', 'Monthly plan not set — click «Set plan»')}</span>
               </button>
             )}
           </div>
@@ -1326,7 +1381,7 @@ export default function DirectorDashboard() {
           </div>
           <div className="flex items-center gap-2">
             <span className="text-xs font-bold text-slate-500 dark:text-slate-400">
-              {currentBranchId ? `${currentBranch?.name || 'Filial'} plyusi:` : 'Jami klinika plyusi:'}
+              {currentBranchId ? `${currentBranch?.name || L('Filial', 'Филиал', 'Branch')} ${L('plyusi', 'плюс', 'net')}:` : L('Jami klinika plyusi:', 'Общий плюс клиники:', 'Total clinic net:')}
             </span>
             <span className="px-3 py-1 bg-emerald-50 dark:bg-emerald-950/60 text-emerald-600 dark:text-emerald-400 font-mono font-black text-sm rounded-xl border border-emerald-200 dark:border-emerald-800">
               +{formatMoney(
@@ -1337,7 +1392,7 @@ export default function DirectorDashboard() {
                 currentBranchId
                   ? (klinikaPlusiAnalysis.branches.find((b) => b.id === currentBranchId)?.margin || 0)
                   : klinikaPlusiAnalysis.totalMargin
-              }% marja)
+              }% {L('marja', 'маржа', 'margin')})
             </span>
           </div>
         </div>
@@ -1346,9 +1401,9 @@ export default function DirectorDashboard() {
           <div className="mb-3 flex items-center justify-between px-3 py-2 bg-blue-50/70 dark:bg-blue-950/40 rounded-xl border border-blue-200 dark:border-blue-800 text-xs">
             <span className="font-semibold text-blue-700 dark:text-blue-300 flex items-center space-x-1.5">
               <Building2 className="w-3.5 h-3.5" />
-              <span>Filial filtri: <b>{currentBranch?.name || 'Tanlangan filial'}</b> bo‘yicha moliyaviy tahlil</span>
+              <span>{L('Filial filtri', 'Фильтр филиала', 'Branch filter')}: <b>{currentBranch?.name || L('Tanlangan filial', 'Выбранный филиал', 'Selected branch')}</b></span>
             </span>
-            <span className="text-[11px] text-blue-600 dark:text-blue-400">Faqat ushbu filial xarajatlari va sof foydasi</span>
+            <span className="text-[11px] text-blue-600 dark:text-blue-400">{L('Faqat ushbu filial xarajatlari va sof foydasi', 'Расходы и чистая прибыль только этого филиала', 'Expenses and net profit for this branch only')}</span>
           </div>
         )}
 
@@ -1387,44 +1442,44 @@ export default function DirectorDashboard() {
                     <h4 className="font-black text-sm text-slate-900 dark:text-white">{b.name}</h4>
                   </div>
                   <span className="px-2 py-0.5 rounded-lg text-[11px] font-bold bg-emerald-100 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300">
-                    {b.margin}% marja
+                    {b.margin}% {L('marja', 'маржа', 'margin')}
                   </span>
                 </div>
 
                 <div className="space-y-2 text-xs">
                   <div className="flex justify-between items-center">
-                    <span className="text-slate-500 dark:text-slate-400 font-medium">1. Tushum (Brutto):</span>
+                    <span className="text-slate-500 dark:text-slate-400 font-medium">{L('1. Tushum (Brutto):', '1. Выручка (Брутто):', '1. Gross Revenue:')}</span>
                     <span className="font-mono font-bold text-slate-900 dark:text-white">
                       {formatMoney(b.revenue)} UZS
                     </span>
                   </div>
                   <div className="flex justify-between items-center text-slate-600 dark:text-slate-300">
-                    <span className="text-[11px]">↳ Shifokorlar ulushi (35%):</span>
+                    <span className="text-[11px]">↳ {L('Shifokorlar ulushi (35%):', 'Доля врачей (35%):', 'Doctors share (35%):')}</span>
                     <span className="font-mono font-medium text-rose-500">
                       -{formatMoney(b.docShare)} UZS
                     </span>
                   </div>
                   <div className="flex justify-between items-center text-slate-600 dark:text-slate-300">
-                    <span className="text-[11px]">↳ Laboratoriya ishlari:</span>
+                    <span className="text-[11px]">↳ {L('Laboratoriya ishlari:', 'Зуботехническая лаб.:', 'Lab works:')}</span>
                     <span className="font-mono font-medium text-amber-500">
                       -{formatMoney(b.labCost)} UZS
                     </span>
                   </div>
                   <div className="flex justify-between items-center text-slate-600 dark:text-slate-300">
-                    <span className="text-[11px]">↳ Sarf materiallari (Ombor):</span>
+                    <span className="text-[11px]">↳ {L('Sarf materiallari (Ombor):', 'Расходники (Склад):', 'Consumables (Stock):')}</span>
                     <span className="font-mono font-medium text-amber-500">
                       -{formatMoney(b.consumables)} UZS
                     </span>
                   </div>
                   <div className="flex justify-between items-center text-slate-600 dark:text-slate-300">
-                    <span className="text-[11px]">↳ Operatsion xarajatlar:</span>
+                    <span className="text-[11px]">↳ {L('Operatsion xarajatlar:', 'Операционные расходы:', 'Operating expenses:')}</span>
                     <span className="font-mono font-medium text-slate-500">
                       -{formatMoney(b.opExpenses)} UZS
                     </span>
                   </div>
                   
                   <div className="pt-2 border-t border-slate-200 dark:border-[#334155] flex justify-between items-center">
-                    <span className="font-bold text-slate-800 dark:text-slate-100">Klinika Plusi (Sof):</span>
+                    <span className="font-bold text-slate-800 dark:text-slate-100">{L('Klinika Plusi (Sof):', 'Чистый плюс (EBITDA):', 'Net Profit (EBITDA):')}</span>
                     <span className="font-mono font-black text-sm text-emerald-600 dark:text-emerald-400">
                       +{formatMoney(b.netProfit)} UZS
                     </span>
@@ -1446,7 +1501,7 @@ export default function DirectorDashboard() {
               <span>{l.paymentsTitle}</span>
             </h3>
             <span className="text-xs font-bold text-emerald-600 dark:text-emerald-400">
-              Jami: {formatMoney(totalRevenue)} UZS
+              {L('Jami', 'Итого', 'Total')}: {formatMoney(totalRevenue)} UZS
             </span>
           </div>
 
@@ -1704,14 +1759,22 @@ export default function DirectorDashboard() {
               <Package className="w-4 h-4 text-rose-500" />
               <span>{l.warehouseTitle}</span>
             </h3>
-            <Link
-              href="/warehouse"
-              className="text-xs font-bold text-blue-600 dark:text-sky-400 hover:underline"
-            >
-              Omborga o‘tish →
-            </Link>
+            {isModuleEnabled(user, 'warehouse') && (
+              <Link
+                href="/warehouse"
+                className="text-xs font-bold text-blue-600 dark:text-sky-400 hover:underline"
+              >
+                Omborga o‘tish →
+              </Link>
+            )}
           </div>
 
+          {!isModuleEnabled(user, 'warehouse') ? (
+            <div className="py-6 text-center rounded-xl bg-slate-50 dark:bg-slate-900/50 border border-dashed border-slate-200 dark:border-slate-700 text-xs text-slate-500 flex flex-col items-center gap-1.5">
+              <Lock className="w-4 h-4 text-amber-500" />
+              <span>Omborxona moduli joriy tarifda yopiq (Start tarifidan ochiladi).</span>
+            </div>
+          ) : (
           <div className="space-y-2.5">
             {stockAlerts.map((item, idx) => (
               <div
@@ -1741,6 +1804,7 @@ export default function DirectorDashboard() {
               <p className="text-xs text-slate-400 text-center py-4">{l.noData}</p>
             )}
           </div>
+          )}
         </div>
 
         {/* Dental Lab Orders */}
@@ -1750,14 +1814,22 @@ export default function DirectorDashboard() {
               <FlaskConical className="w-4 h-4 text-sky-500" />
               <span>{l.labTitle}</span>
             </h3>
-            <Link
-              href="/lab"
-              className="text-xs font-bold text-blue-600 dark:text-sky-400 hover:underline"
-            >
-              Laboratoriyaga o‘tish →
-            </Link>
+            {isModuleEnabled(user, 'lab') && (
+              <Link
+                href="/lab"
+                className="text-xs font-bold text-blue-600 dark:text-sky-400 hover:underline"
+              >
+                Laboratoriyaga o‘tish →
+              </Link>
+            )}
           </div>
 
+          {!isModuleEnabled(user, 'lab') ? (
+            <div className="py-6 text-center rounded-xl bg-slate-50 dark:bg-slate-900/50 border border-dashed border-slate-200 dark:border-slate-700 text-xs text-slate-500 flex flex-col items-center gap-1.5">
+              <Lock className="w-4 h-4 text-amber-500" />
+              <span>Zubnoy laboratoriya moduli joriy tarifda yopiq (Pro tarifida bepul, quyi tariflarda +100k/texnik).</span>
+            </div>
+          ) : (
           <div className="space-y-2.5">
             {labWorkOrders.map((order, idx) => (
               <div
@@ -1810,6 +1882,7 @@ export default function DirectorDashboard() {
               <p className="text-xs text-slate-400 text-center py-4">{l.noData}</p>
             )}
           </div>
+          )}
         </div>
       </div>
 

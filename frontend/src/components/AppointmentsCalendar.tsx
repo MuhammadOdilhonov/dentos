@@ -182,6 +182,7 @@ export default function AppointmentsCalendar() {
     paidAmount: number;
     balanceApplied: number;
     debtAmount: number;
+    discountAmount?: number;
     payments: { method: string; amount: number }[];
     closedBy: string;
     closedByRole: string;
@@ -189,82 +190,97 @@ export default function AppointmentsCalendar() {
     if (!selectedAppointment) return;
 
     const patientId = selectedAppointment.patient;
+    const opName = data.closedBy || selectedAppointment.doctor_name || 'Kassir';
+    try {
+      // Spend the prepayment balance, record real money paid, and put any
+      // remainder into debt (split-payment aware).
+      if (patientId && data.balanceApplied > 0) {
+        await clinicApi.updatePatientBalance(patientId, -data.balanceApplied);
+      }
+      if (data.paidAmount > 0) {
+        const splitRows = (data.payments || []).filter((p) => p.amount > 0);
+        if (splitRows.length > 0) {
+          for (let i = 0; i < splitRows.length; i++) {
+            const row = splitRows[i];
+            await clinicApi.recordPayment(selectedAppointment.id, row.amount, row.method, opName, undefined, i === 0 ? (data.discountAmount || 0) : 0);
+          }
+        } else {
+          await clinicApi.recordPayment(selectedAppointment.id, data.paidAmount, data.paymentMethod, opName, undefined, data.discountAmount || 0);
+        }
+      }
+      if (data.debtAmount > 0 && patientId) {
+        await clinicApi.updatePatientBalance(patientId, -data.debtAmount);
+      }
+      const nextStatus: AppointmentStatus = data.debtAmount > 0 ? 'debt' : 'completed';
+      await clinicApi.updateAppointment(selectedAppointment.id, {
+        price: data.finalTotal,
+        status: nextStatus,
+      });
 
-    // Spend the prepayment balance, record real money paid, and put any
-    // remainder into debt (split-payment aware).
-    if (patientId && data.balanceApplied > 0) {
-      await clinicApi.updatePatientBalance(patientId, -data.balanceApplied);
-    }
-    if (data.paidAmount > 0) {
-      await clinicApi.recordPayment(selectedAppointment.id, data.paidAmount, data.paymentMethod);
-    }
-    if (data.debtAmount > 0) {
-      if (patientId) await clinicApi.updatePatientBalance(patientId, -data.debtAmount);
-      await clinicApi.updateAppointmentStatus(selectedAppointment.id, 'debt');
-    } else {
-      await clinicApi.updateAppointmentStatus(selectedAppointment.id, 'completed');
-    }
+      // Synchronize to patient profile (Оплаты, Карзинка, Лечение)
+      if (patientId) {
+        const existingPayments = clinicApi.getPatientPayments(patientId);
+        const newPayment = {
+          id: Date.now(),
+          date: new Date().toLocaleDateString('ru-RU', { day: 'numeric', month: 'long' }),
+          status: data.isDebt ? 'Долг' : 'Оплачен',
+          paid: data.paidAmount ?? (data.isDebt ? 0 : data.finalTotal),
+          paid_amount: data.paidAmount ?? (data.isDebt ? 0 : data.finalTotal),
+          total: data.finalTotal,
+          discount: data.discountAmount || 0,
+          method: data.paymentMethod,
+          operator: opName,
+          operator_role: data.closedByRole || '',
+          target: data.debtAmount > 0 ? 'debt' : 'balance',
+          source: 'zapis' as const,
+          appointment_id: selectedAppointment.id,
+          balance_applied: data.balanceApplied || 0,
+          debt_amount: data.debtAmount || 0,
+          items: data.items.map(it => ({ name: it.name, doctor: it.doctor, quantity: it.quantity, price: it.price, total: it.price * it.quantity })),
+          description: data.items.map(i => `${i.name} (${i.quantity}x)`).join(', ')
+        };
+        clinicApi.savePatientPayments(patientId, [newPayment, ...existingPayments]);
 
-    // Synchronize to patient profile (Оплаты, Карзинка, Лечение)
-    if (patientId) {
-      const existingPayments = clinicApi.getPatientPayments(patientId);
-      const newPayment = {
-        id: Date.now(),
-        date: new Date().toLocaleDateString('ru-RU', { day: 'numeric', month: 'long' }),
-        status: data.isDebt ? 'Отменен' : 'Оплачен',
-        paid: data.isDebt ? (data.paidAmount || 0) : data.finalTotal,
-        total: data.finalTotal,
-        method: data.paymentMethod,
-        operator: data.closedBy || selectedAppointment.doctor_name || '',
-        operator_role: data.closedByRole || '',
-        target: data.debtAmount > 0 ? 'debt' : 'balance',
-        source: 'zapis' as const,
-        appointment_id: selectedAppointment.id,
-        balance_applied: data.balanceApplied || 0,
-        debt_amount: data.debtAmount || 0,
-        items: data.items.map(it => ({ name: it.name, doctor: it.doctor, quantity: it.quantity, price: it.price, total: it.price * it.quantity })),
-        description: data.items.map(i => `${i.name} (${i.quantity}x)`).join(', ')
-      };
-      clinicApi.savePatientPayments(patientId, [newPayment, ...existingPayments]);
+        // Clear patient karzinka & draft
+        clinicApi.clearPatientNaryads(patientId);
+        clinicApi.clearCheckoutDraft(patientId);
 
-      // Clear patient karzinka & draft
-      clinicApi.clearPatientNaryads(patientId);
-      clinicApi.clearCheckoutDraft(patientId);
+        // Record treatment into patient treatments history
+        const existingTreatments = clinicApi.getPatientTreatments(patientId);
+        const newTreatments = data.items.map((it, idx) => ({
+          id: Date.now() + idx,
+          title: it.name,
+          doctor: it.doctor || selectedAppointment.doctor_name || '',
+          price: it.price * it.quantity,
+          status: data.isDebt ? 'Долг' : 'Сделано',
+          date: new Date().toLocaleDateString('ru-RU', { day: 'numeric', month: 'long', year: 'numeric' })
+        }));
+        clinicApi.savePatientTreatments(patientId, [...newTreatments, ...existingTreatments]);
+      }
 
-      // Record treatment into patient treatments history
-      const existingTreatments = clinicApi.getPatientTreatments(patientId);
-      const newTreatments = data.items.map((it, idx) => ({
-        id: Date.now() + idx,
-        title: it.name,
-        doctor: it.doctor || selectedAppointment.doctor_name || '',
-        price: it.price * it.quantity,
-        status: data.isDebt ? 'Долг' : 'Сделано',
-        date: new Date().toLocaleDateString('ru-RU', { day: 'numeric', month: 'long', year: 'numeric' })
+      // Prepare items for paid invoice display
+      const mappedItems: InvoiceItem[] = data.items.map(item => ({
+        name: item.name,
+        doctor: item.doctor,
+        quantity: item.quantity,
+        price: item.price,
+        total: item.price * item.quantity
       }));
-      clinicApi.savePatientTreatments(patientId, [...newTreatments, ...existingTreatments]);
+
+      setInvoiceData({
+        items: mappedItems,
+        paymentMethod: data.paymentMethod,
+        isDebt: data.isDebt,
+        totalAmount: data.finalTotal
+      });
+
+      setIsActiveCheckoutOpen(false);
+      setIsInvoiceModalOpen(true);
+      await loadData();
+    } catch (err: any) {
+      console.error('Checkout complete error:', err);
+      alert(err?.message || 'Hisobni yakunlashda xatolik yuz berdi.');
     }
-
-    // Refresh data
-    await loadData();
-
-    // Prepare items for paid invoice display
-    const mappedItems: InvoiceItem[] = data.items.map(item => ({
-      name: item.name,
-      doctor: item.doctor,
-      quantity: item.quantity,
-      price: item.price,
-      total: item.price * item.quantity
-    }));
-
-    setInvoiceData({
-      items: mappedItems,
-      paymentMethod: data.paymentMethod,
-      isDebt: data.isDebt,
-      totalAmount: data.finalTotal
-    });
-
-    setIsActiveCheckoutOpen(false);
-    setIsInvoiceModalOpen(true);
   };
 
   // Preview invoice from ActiveCheckoutModal

@@ -5,6 +5,15 @@ import { useRouter, useSearchParams } from 'next/navigation';
 import { useAuth } from '../../lib/auth';
 import { clinicApi } from '../../lib/api';
 import { CLINIC_MODULES } from '../../lib/modules';
+import {
+  TARIF_PRESETS,
+  PLAN_ORDER,
+  getPlanPreset,
+  normalizePlanTier,
+  calculateMonthlyTariffPrice,
+  type PlanTier,
+  type PatientSharingMode,
+} from '../../lib/tariffs';
 import { PlatformSetting, DentalTechnician, ClinicTenant, ClinicDossierData } from '../../lib/types';
 import { useI18n } from '../../lib/i18n';
 import PhoneInput from '../../components/PhoneInput';
@@ -63,9 +72,15 @@ const BTN_GHOST =
   'inline-flex items-center gap-2 px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 text-sm font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 transition';
 
 const PLAN_STYLE: Record<string, string> = {
-  Enterprise: 'bg-blue-50 text-blue-700 dark:bg-blue-950/60 dark:text-blue-300 border-blue-200 dark:border-blue-800',
-  Professional: 'bg-sky-50 text-sky-700 dark:bg-sky-950/60 dark:text-sky-300 border-sky-200 dark:border-sky-800',
-  Standard: 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300 border-slate-200 dark:border-slate-700'
+  Solo: 'bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300 border-slate-300 dark:border-slate-700',
+  Start: 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800',
+  Standard: 'bg-cyan-50 text-cyan-700 dark:bg-cyan-950/60 dark:text-cyan-300 border-cyan-200 dark:border-cyan-800',
+  Pro: 'bg-blue-50 text-blue-700 dark:bg-blue-950/60 dark:text-blue-300 border-blue-200 dark:border-blue-800',
+  VIP: 'bg-amber-50 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300 border-amber-300 dark:border-amber-700',
+  // Legacy aliases
+  Enterprise: 'bg-amber-50 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300 border-amber-300 dark:border-amber-700',
+  Professional: 'bg-blue-50 text-blue-700 dark:bg-blue-950/60 dark:text-blue-300 border-blue-200 dark:border-blue-800',
+  Basic: 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800',
 };
 
 const uz = (n: number) => n.toLocaleString('ru-RU');
@@ -163,40 +178,65 @@ function SuperAdminPageContent() {
     return pass;
   };
 
-  const [clinicForm, setClinicForm] = useState({
-    name: '',
-    logo: '',
-    branch: '',
-    director_name: '',
-    director_email: '',
-    director_password: '',
-    phone: '+998 90 ',
-    max_doctors: 10,
-    storage_quota_gb: 1000,
-    cloud_storage_quota_gb: 1000,
-    server_storage_quota_gb: 10,
-    plan_tier: 'Professional',
-    has_auto_reminders: true,
-    has_ai_agent: false
-  });
+  const isoDateAfterDays = (days: number) => {
+    const dt = new Date();
+    dt.setDate(dt.getDate() + days);
+    return dt.toISOString().slice(0, 10);
+  };
 
-  const handleOpenNewClinicModal = () => {
-    const generatedPass = generateRandomPassword();
-    setClinicForm({
+  const buildClinicFormFromPlan = (tier: PlanTier = 'Standard') => {
+    const preset = getPlanPreset(tier);
+    return {
       name: '',
       logo: '',
       branch: '',
       director_name: '',
       director_email: '',
-      director_password: generatedPass,
+      director_password: '',
       phone: '+998 90 ',
-      max_doctors: 10,
-      storage_quota_gb: 1000,
-      cloud_storage_quota_gb: 1000,
-      server_storage_quota_gb: 10,
-      plan_tier: 'Professional',
-      has_auto_reminders: true,
-      has_ai_agent: false
+      plan_tier: preset.key as PlanTier,
+      max_doctors: preset.max_doctors as number | null,
+      max_branches: preset.max_branches as number | null,
+      role_limits: { ...preset.role_limits } as Record<string, number>,
+      patient_sharing_mode: preset.patient_sharing_mode as PatientSharingMode,
+      max_technicians: preset.max_technicians as number | null,
+      storage_quota_gb: preset.cloud_storage_quota_gb,
+      cloud_storage_quota_gb: preset.cloud_storage_quota_gb,
+      server_storage_quota_gb: preset.server_storage_quota_gb,
+      has_auto_reminders: Boolean(preset.enabled_modules.auto_reminders),
+      has_ai_agent: Boolean(preset.enabled_modules.ai_agent),
+      billing_cycle: 'monthly' as 'monthly' | 'annual',
+      subscription_expires_at: isoDateAfterDays(30),
+      enabled_modules: { ...preset.enabled_modules } as Record<string, boolean>,
+    };
+  };
+
+  const [clinicForm, setClinicForm] = useState(() => buildClinicFormFromPlan('Standard'));
+
+  const applyTariffToClinicForm = (tier: PlanTier) => {
+    const preset = getPlanPreset(tier);
+    setClinicForm(prev => ({
+      ...prev,
+      plan_tier: preset.key,
+      max_doctors: preset.max_doctors,
+      max_branches: preset.max_branches,
+      role_limits: { ...preset.role_limits },
+      patient_sharing_mode: preset.patient_sharing_mode,
+      max_technicians: preset.max_technicians,
+      storage_quota_gb: preset.cloud_storage_quota_gb,
+      cloud_storage_quota_gb: preset.cloud_storage_quota_gb,
+      server_storage_quota_gb: preset.server_storage_quota_gb,
+      has_auto_reminders: Boolean(preset.enabled_modules.auto_reminders),
+      has_ai_agent: Boolean(preset.enabled_modules.ai_agent),
+      enabled_modules: { ...preset.enabled_modules },
+    }));
+  };
+
+  const handleOpenNewClinicModal = () => {
+    const generatedPass = generateRandomPassword();
+    setClinicForm({
+      ...buildClinicFormFromPlan('Standard'),
+      director_password: generatedPass,
     });
     setShowNewClinicPassword(true);
     setIsNewClinicModalOpen(true);
@@ -569,6 +609,11 @@ function SuperAdminPageContent() {
         clinicForm.director_email.trim() ||
         `director.${clinicForm.name.toLowerCase().replace(/[^a-z0-9]/g, '') || 'clinic'}@gmail.com`;
 
+      const mergedModules: Record<string, boolean> = {
+        ...clinicForm.enabled_modules,
+        auto_reminders: Boolean(clinicForm.has_auto_reminders),
+        ai_agent: Boolean(clinicForm.has_ai_agent),
+      };
       const created = await clinicApi.createClinic({
         name: clinicForm.name.trim(),
         logo: clinicForm.logo.trim() || clinicForm.name.trim().slice(0, 2).toUpperCase(),
@@ -578,14 +623,20 @@ function SuperAdminPageContent() {
         director_password: generatedPass,
         phone: clinicForm.phone.trim(),
         plan_tier: clinicForm.plan_tier,
-        max_doctors: Number(clinicForm.max_doctors) || 10,
-        storage_quota_gb: Number(clinicForm.cloud_storage_quota_gb) || Number(clinicForm.storage_quota_gb) || 1000,
-        cloud_storage_quota_gb: Number(clinicForm.cloud_storage_quota_gb) || 1000,
-        server_storage_quota_gb: Number(clinicForm.server_storage_quota_gb) || 10,
+        max_doctors: clinicForm.max_doctors === null ? null : Number(clinicForm.max_doctors),
+        max_branches: clinicForm.max_branches === null ? null : Number(clinicForm.max_branches),
+        role_limits: clinicForm.role_limits,
+        patient_sharing_mode: clinicForm.patient_sharing_mode,
+        max_technicians: clinicForm.max_technicians === null ? null : Number(clinicForm.max_technicians ?? 0),
+        storage_quota_gb: Number(clinicForm.cloud_storage_quota_gb ?? 0),
+        cloud_storage_quota_gb: Number(clinicForm.cloud_storage_quota_gb ?? 0),
+        server_storage_quota_gb: Number(clinicForm.server_storage_quota_gb ?? 0.5),
         storage_used_gb: 0,
         has_auto_reminders: Boolean(clinicForm.has_auto_reminders),
         has_ai_agent: Boolean(clinicForm.has_ai_agent),
-        enabled_modules: { sms: true, telegram: true, lab: true, charts_3d: true, chairs: true, commissions: false },
+        billing_cycle: clinicForm.billing_cycle,
+        subscription_expires_at: clinicForm.subscription_expires_at || undefined,
+        enabled_modules: mergedModules,
         linked_technicians: [],
         status: 'active'
       });
@@ -612,22 +663,7 @@ function SuperAdminPageContent() {
         clinic_id: created.id
       });
 
-      setClinicForm({
-        name: '',
-        logo: '',
-        branch: '',
-        director_name: '',
-        director_email: '',
-        director_password: '',
-        phone: '+998 90 ',
-        max_doctors: 10,
-        storage_quota_gb: 1000,
-        cloud_storage_quota_gb: 1000,
-        server_storage_quota_gb: 10,
-        plan_tier: 'Professional',
-        has_auto_reminders: true,
-        has_ai_agent: false
-      });
+      setClinicForm(buildClinicFormFromPlan('Standard'));
       showToast(`«${created.name}» klinikasi ochildi. Kirish ma'lumotlari yaratildi!`);
     } catch (err: any) {
       console.error(err);
@@ -660,13 +696,17 @@ function SuperAdminPageContent() {
 
   const handleToggleLinkTech = async (techId: number, action: 'link' | 'unlink') => {
     if (!activeClinicId) return;
-    const res = await clinicApi.linkTechnicianToClinic(activeClinicId, techId, action);
-    if (res.ok) {
-      await refreshClinic(activeClinicId);
-      setTechnicians(await clinicApi.getTechnicians());
-      setIsLinkTechModalOpen(false);
-      setSelectedTechIdToLink('');
-      showToast(action === 'link' ? 'Zubnoy texnik biriktirildi' : 'Zubnoy texnik uzildi');
+    try {
+      const res = await clinicApi.linkTechnicianToClinic(activeClinicId, techId, action);
+      if (res.ok) {
+        await refreshClinic(activeClinicId);
+        setTechnicians(await clinicApi.getTechnicians());
+        setIsLinkTechModalOpen(false);
+        setSelectedTechIdToLink('');
+        showToast(action === 'link' ? 'Zubnoy texnik biriktirildi' : 'Zubnoy texnik uzildi');
+      }
+    } catch (err: any) {
+      showToast(err?.message || 'Texnikni ulashda xatolik');
     }
   };
 
@@ -857,7 +897,10 @@ function SuperAdminPageContent() {
     const used = clinics.reduce((s, c) => s + (Number(c.storage_used_gb) || 0), 0);
     const quota = clinics.reduce((s, c) => s + (Number(c.storage_quota_gb) || 0), 0);
     const plans: Record<string, number> = {};
-    clinics.forEach(c => (plans[c.plan_tier] = (plans[c.plan_tier] || 0) + 1));
+    clinics.forEach(c => {
+      const normalized = normalizePlanTier(c.plan_tier);
+      plans[normalized] = (plans[normalized] || 0) + 1;
+    });
     return {
       totalDoctors,
       totalPatients,
@@ -995,9 +1038,19 @@ function SuperAdminPageContent() {
               <h3 className="font-bold">{tr('superadmin.tariffDistribution')}</h3>
             </div>
             <div className="mt-5 space-y-4">
-              {['Enterprise', 'Professional', 'Standard'].map(plan => {
+              {PLAN_ORDER.map(plan => {
                 const count = stats.plans[plan] || 0;
                 const pct = clinics.length ? Math.round((count / clinics.length) * 100) : 0;
+                const barCls =
+                  plan === 'VIP'
+                    ? 'bg-amber-500'
+                    : plan === 'Pro'
+                      ? 'bg-blue-600'
+                      : plan === 'Standard'
+                        ? 'bg-cyan-500'
+                        : plan === 'Start'
+                          ? 'bg-emerald-500'
+                          : 'bg-slate-400';
                 return (
                   <div key={plan}>
                     <div className="flex items-center justify-between text-sm mb-1.5">
@@ -1005,10 +1058,7 @@ function SuperAdminPageContent() {
                       <span className="text-slate-400 tabular-nums">{count} ta · {pct}%</span>
                     </div>
                     <div className="h-2 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
-                      <div
-                        className={`h-full rounded-full ${plan === 'Enterprise' ? 'bg-blue-600' : plan === 'Professional' ? 'bg-sky-500' : 'bg-slate-400'}`}
-                        style={{ width: `${pct}%` }}
-                      />
+                      <div className={`h-full rounded-full ${barCls}`} style={{ width: `${pct}%` }} />
                     </div>
                   </div>
                 );
@@ -2113,31 +2163,40 @@ function SuperAdminPageContent() {
   }
 
   function ModulesSection() {
-    const tariffs = [
-      { tier: 'Standard', price: 450000, doctors: '5 shifokorgacha', note: 'Kichik klinikalar uchun' },
-      { tier: 'Professional', price: 900000, doctors: '15 shifokorgacha', note: 'Eng ko‘p tanlanadigan reja' },
-      { tier: 'Enterprise', price: 1800000, doctors: 'Cheksiz', note: 'Yirik tarmoqlar uchun' }
-    ];
     return (
       <div className="space-y-6 animate-in fade-in duration-150">
-        {/* ── Tariflar ── */}
+        {/* ── 5 pog'onali Tariflar ── */}
         <div className={`${CARD} p-6 sm:p-7 space-y-5`}>
           <div>
-            <h2 className="text-lg font-bold text-slate-900 dark:text-white">Tariflar va reja</h2>
-            <p className="text-sm text-slate-400 mt-0.5">Platforma tarif rejalari va asosiy narxlar. Har bir klinika uchun aniq tarif klinika pasportidan belgilanadi.</p>
+            <h2 className="text-lg font-bold text-slate-900 dark:text-white">5 pog‘onali tarif shablonlari</h2>
+            <p className="text-sm text-slate-400 mt-0.5">
+              Solo, Start, Standard, Pro va VIP tarif rejalari. Har bir klinika uchun tarif shablondan tanlanadi va istalgan maydon qo‘lda moslanishi mumkin.
+            </p>
           </div>
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-            {tariffs.map(t => {
-              const count = stats.plans[t.tier] || 0;
+          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-5 gap-4">
+            {PLAN_ORDER.map(tier => {
+              const p = TARIF_PRESETS[tier];
+              const count = stats.plans[tier] || 0;
               return (
-                <div key={t.tier} className={`rounded-2xl border p-5 ${PLAN_STYLE[t.tier] || PLAN_STYLE.Standard}`}>
-                  <div className="flex items-center justify-between">
-                    <h3 className="font-bold">{t.tier}</h3>
-                    <span className="text-[11px] font-semibold px-2 py-0.5 rounded-lg bg-white/60 dark:bg-black/20">{count} klinika</span>
+                <div key={tier} className={`rounded-2xl border p-5 flex flex-col justify-between ${PLAN_STYLE[tier] || PLAN_STYLE.Standard}`}>
+                  <div>
+                    <div className="flex items-center justify-between gap-2">
+                      <h3 className="font-bold text-base">{p.label}</h3>
+                      <span className="text-[11px] font-semibold px-2 py-0.5 rounded-lg bg-white/70 dark:bg-black/25">{count} klinika</span>
+                    </div>
+                    <p className="mt-3 text-xl font-black tabular-nums">
+                      {uz(p.priceMonthly)}
+                      <span className="text-xs font-semibold"> so‘m/oy</span>
+                    </p>
+                    <p className="text-[11px] mt-1 opacity-80">{p.tagline}</p>
+                    <ul className="mt-3 space-y-1 text-[11px] opacity-90">
+                      <li>• Doktorlar: <b>{p.max_doctors === null ? 'Cheksiz' : `${p.max_doctors} ta`}</b></li>
+                      <li>• Filiallar: <b>{p.max_branches === null ? 'Cheksiz' : `${p.max_branches} ta`}</b></li>
+                      <li>• Bemor bazasi: <b>{p.patient_sharing_mode === 'shared' ? 'Umumiy' : 'Ajratilgan'}</b></li>
+                      <li>• Server: <b>{p.server_storage_quota_gb} GB</b> · Cloud: <b>{p.cloud_storage_quota_gb} GB</b></li>
+                      <li>• Lab/Texnik: <b>{p.technicianAddonPrice === 0 ? 'Tekin' : '+100k / texnik'}</b></li>
+                    </ul>
                   </div>
-                  <p className="mt-3 text-2xl font-black tabular-nums">{uz(t.price)}<span className="text-xs font-semibold"> so‘m/oy</span></p>
-                  <p className="text-xs mt-1 opacity-80">{t.doctors}</p>
-                  <p className="text-[11px] mt-2 opacity-70">{t.note}</p>
                 </div>
               );
             })}
@@ -2300,7 +2359,7 @@ function SuperAdminPageContent() {
           </div>
           <div className="flex gap-3">
             {[
-              { label: 'Shifokor', value: `${d.employees.length}/${d.clinic.max_doctors}` },
+              { label: 'Shifokor', value: `${d.employees.filter(e => e.role === 'doctor' && e.is_active !== false).length}/${d.clinic.max_doctors === null || d.clinic.max_doctors === 0 ? '∞' : d.clinic.max_doctors}` },
               { label: 'Bemor', value: uz(d.patients.length) },
               { label: 'Xotira', value: fmtStorage(d.storage.used_gb) }
             ].map(s => (
@@ -2978,45 +3037,339 @@ function SuperAdminPageContent() {
 
           {dossierTab === 'modullar' && (
             <div className="space-y-5">
-              {/* ── TARIF (reja) ── */}
+              {/* ── TARIF (reja) & SHABLONLAR ── */}
               <div className="p-4 rounded-xl border border-emerald-200 dark:border-emerald-900/60 bg-emerald-50/50 dark:bg-emerald-950/20 space-y-4">
-                <div className="flex items-center gap-2">
-                  <Activity className="w-4 h-4 text-emerald-600" />
-                  <h4 className="font-bold text-sm text-slate-900 dark:text-white">Tarif rejasi</h4>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <Activity className="w-4 h-4 text-emerald-600" />
+                    <h4 className="font-bold text-sm text-slate-900 dark:text-white">Tarif rejasi va limitlar</h4>
+                  </div>
+                  <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                    Shablon tanlash hamma limit va modullarni avtomatik qo‘llaydi, so‘ng qo‘lda tahrirlashingiz mumkin
+                  </span>
                 </div>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+
+                {/* 5 ta preset tugmalar */}
+                <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
+                  {PLAN_ORDER.map(tier => {
+                    const p = TARIF_PRESETS[tier];
+                    const active = normalizePlanTier(d.clinic.plan_tier) === tier;
+                    return (
+                      <button
+                        key={tier}
+                        type="button"
+                        onClick={() =>
+                          handleUpdateClinicDetails({
+                            plan_tier: p.key,
+                            max_doctors: p.max_doctors,
+                            max_branches: p.max_branches,
+                            role_limits: { ...p.role_limits },
+                            patient_sharing_mode: p.patient_sharing_mode,
+                            max_technicians: p.max_technicians,
+                            server_storage_quota_gb: p.server_storage_quota_gb,
+                            cloud_storage_quota_gb: p.cloud_storage_quota_gb,
+                            storage_quota_gb: p.cloud_storage_quota_gb,
+                            has_auto_reminders: Boolean(p.enabled_modules.auto_reminders),
+                            has_ai_agent: Boolean(p.enabled_modules.ai_agent),
+                            enabled_modules: { ...p.enabled_modules },
+                          })
+                        }
+                        className={`text-left p-2.5 rounded-xl border transition ${
+                          active
+                            ? 'border-emerald-500 bg-white dark:bg-slate-900 ring-2 ring-emerald-500/30 shadow-xs'
+                            : 'border-slate-200 dark:border-slate-800 bg-white/60 dark:bg-slate-900/40 hover:border-emerald-300'
+                        }`}
+                      >
+                        <div className="font-bold text-xs text-slate-900 dark:text-white">{p.label}</div>
+                        <div className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-400 tabular-nums mt-0.5">
+                          {uz(p.priceMonthly)} so‘m
+                        </div>
+                        <div className="text-[10px] text-slate-400 mt-0.5">
+                          {p.max_doctors === null ? 'Cheksiz' : `${p.max_doctors} dok`} · {p.cloud_storage_quota_gb} GB
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {/* Asosiy limitlar — qo'lda tahrirlash */}
+                <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
                   <div className="space-y-1">
-                    <label className={LABEL}>Tarif darajasi</label>
+                    <label className={LABEL}>Doktor limiti</label>
                     <select
-                      value={d.clinic.plan_tier}
-                      onChange={e => handleUpdateClinicDetails({ plan_tier: e.target.value })}
+                      value={d.clinic.max_doctors === null || d.clinic.max_doctors === 0 ? 'unlimited' : String(d.clinic.max_doctors)}
+                      onChange={e =>
+                        handleUpdateClinicDetails({
+                          max_doctors: e.target.value === 'unlimited' ? null : Number(e.target.value),
+                        })
+                      }
                       className={INPUT}
                     >
-                      <option>Standard</option>
-                      <option>Professional</option>
-                      <option>Enterprise</option>
+                      {[1, 3, 5, 7, 10, 15, 25, 50].map(n => (
+                        <option key={n} value={n}>{n} ta</option>
+                      ))}
+                      <option value="unlimited">Cheksiz</option>
                     </select>
                   </div>
                   <div className="space-y-1">
-                    <label className={LABEL}>Shifokorlar limiti</label>
+                    <label className={LABEL}>Filiallar limiti</label>
                     <select
-                      value={d.clinic.max_doctors}
-                      onChange={e => handleUpdateClinicDetails({ max_doctors: Number(e.target.value) })}
+                      value={d.clinic.max_branches === null || d.clinic.max_branches === 0 ? 'unlimited' : String(d.clinic.max_branches ?? 1)}
+                      onChange={e =>
+                        handleUpdateClinicDetails({
+                          max_branches: e.target.value === 'unlimited' ? null : Number(e.target.value),
+                        })
+                      }
                       className={INPUT}
                     >
-                      {[5, 10, 15, 25, 50].map(n => <option key={n} value={n}>{n} ta</option>)}
+                      {[1, 2, 3, 5, 10].map(n => (
+                        <option key={n} value={n}>{n} ta</option>
+                      ))}
+                      <option value="unlimited">Cheksiz</option>
+                    </select>
+                  </div>
+                  <div className="space-y-1">
+                    <label className={LABEL}>Bemor ko‘rinishi</label>
+                    <select
+                      value={d.clinic.patient_sharing_mode || 'isolated'}
+                      onChange={e =>
+                        handleUpdateClinicDetails({
+                          patient_sharing_mode: e.target.value as PatientSharingMode,
+                        })
+                      }
+                      className={INPUT}
+                    >
+                      <option value="isolated">Isolated (doktorga)</option>
+                      <option value="branch">Branch (filialga)</option>
+                      <option value="shared">Shared (umumiy)</option>
+                    </select>
+                  </div>
+                  <div className="space-y-1">
+                    <label className={LABEL}>Pullik texnik limiti</label>
+                    <select
+                      value={d.clinic.max_technicians === null ? 'unlimited' : String(d.clinic.max_technicians ?? 0)}
+                      onChange={e =>
+                        handleUpdateClinicDetails({
+                          max_technicians: e.target.value === 'unlimited' ? null : Number(e.target.value),
+                        })
+                      }
+                      className={INPUT}
+                    >
+                      {[0, 1, 2, 3, 5, 10].map(n => (
+                        <option key={n} value={n}>{n} ta</option>
+                      ))}
+                      <option value="unlimited">Cheksiz (Tekin)</option>
+                    </select>
+                  </div>
+                  <div className="space-y-1">
+                    <label className={LABEL}>Server SSD (GB)</label>
+                    <select
+                      value={String(d.clinic.server_storage_quota_gb ?? 2)}
+                      onChange={e =>
+                        handleUpdateClinicDetails({ server_storage_quota_gb: Number(e.target.value) })
+                      }
+                      className={INPUT}
+                    >
+                      {[0.5, 1, 2, 3, 5, 10, 20, 50].map(n => (
+                        <option key={n} value={n}>{n} GB</option>
+                      ))}
+                    </select>
+                  </div>
+                  <div className="space-y-1">
+                    <label className={LABEL}>Cloupard S3 (GB)</label>
+                    <select
+                      value={String(d.clinic.cloud_storage_quota_gb ?? 0)}
+                      onChange={e =>
+                        handleUpdateClinicDetails({
+                          cloud_storage_quota_gb: Number(e.target.value),
+                          storage_quota_gb: Number(e.target.value),
+                        })
+                      }
+                      className={INPUT}
+                    >
+                      {[0, 100, 200, 300, 400, 500, 1024, 2048, 5120].map(n => (
+                        <option key={n} value={n}>
+                          {n === 0 ? '0 GB (yopiq)' : n >= 1024 ? `${n / 1024} TB (${n} GB)` : `${n} GB`}
+                        </option>
+                      ))}
                     </select>
                   </div>
                 </div>
+
+                {/* Rollar bo'yicha limitlar */}
+                <div className="p-3 rounded-xl bg-white/80 dark:bg-slate-900/60 border border-slate-200 dark:border-slate-800 space-y-2">
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="font-bold text-slate-700 dark:text-slate-200">Rollar limiti (bo‘sh = cheksiz)</span>
+                    <span className="text-[11px] text-slate-400">
+                      Pro/VIP uchun bo‘sh qoldiring (faqat doktor limiti ishlaydi)
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
+                    {[
+                      { key: 'director', label: 'Direktor' },
+                      { key: 'deputy_director', label: "O'rinbosar" },
+                      { key: 'admin', label: 'Admin' },
+                      { key: 'kassa', label: 'Kassir' },
+                      { key: 'doctor', label: 'Doktor' },
+                    ].map(r => {
+                      const val = d.clinic.role_limits?.[r.key];
+                      return (
+                        <div key={r.key} className="space-y-1">
+                          <label className="text-[11px] font-medium text-slate-500">{r.label}</label>
+                          <input
+                            type="number"
+                            min={0}
+                            placeholder="Cheksiz"
+                            value={val === undefined ? '' : val}
+                            onChange={e => {
+                              const nextLimits = { ...(d.clinic.role_limits || {}) };
+                              if (e.target.value === '') {
+                                delete nextLimits[r.key];
+                              } else {
+                                nextLimits[r.key] = Math.max(0, Number(e.target.value));
+                              }
+                              handleUpdateClinicDetails({ role_limits: nextLimits });
+                            }}
+                            className={INPUT}
+                          />
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* Obuna davri va muddati */}
+                <div className="p-3 rounded-xl bg-white/80 dark:bg-slate-900/60 border border-slate-200 dark:border-slate-800 space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <span className="font-bold text-slate-700 dark:text-slate-200">
+                      Obuna davri va tugash sanasi
+                    </span>
+                    {d.clinic.days_remaining !== undefined && d.clinic.days_remaining !== null && (
+                      <span
+                        className={`px-2 py-0.5 rounded-lg text-[11px] font-bold ${
+                          d.clinic.days_remaining <= 10
+                            ? 'bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300'
+                            : 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300'
+                        }`}
+                      >
+                        {d.clinic.days_remaining <= 0
+                          ? `Muddati tugagan (${d.clinic.days_remaining} kun)`
+                          : `${d.clinic.days_remaining} kun qoldi`}
+                      </span>
+                    )}
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 items-end">
+                    <div className="space-y-1">
+                      <label className="text-[11px] font-medium text-slate-500">To‘lov davri</label>
+                      <select
+                        value={d.clinic.billing_cycle || 'monthly'}
+                        onChange={e =>
+                          handleUpdateClinicDetails({
+                            billing_cycle: e.target.value as 'monthly' | 'annual',
+                          })
+                        }
+                        className={INPUT}
+                      >
+                        <option value="monthly">Oylik obuna</option>
+                        <option value="annual">Yillik obuna</option>
+                      </select>
+                    </div>
+                    <div className="space-y-1">
+                      <label className="text-[11px] font-medium text-slate-500">Tugash sanasi</label>
+                      <input
+                        type="date"
+                        value={d.clinic.subscription_expires_at || ''}
+                        onChange={e =>
+                          handleUpdateClinicDetails({
+                            subscription_expires_at: e.target.value || null,
+                          })
+                        }
+                        className={INPUT}
+                      />
+                    </div>
+                    <div className="flex gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          handleUpdateClinicDetails({
+                            billing_cycle: 'monthly',
+                            subscription_expires_at: isoDateAfterDays(30),
+                          })
+                        }
+                        className="flex-1 px-2.5 py-2 rounded-xl bg-blue-50 hover:bg-blue-100 dark:bg-blue-950/40 text-blue-700 dark:text-sky-300 text-[11px] font-bold transition"
+                      >
+                        +30 kun
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          handleUpdateClinicDetails({
+                            billing_cycle: 'annual',
+                            subscription_expires_at: isoDateAfterDays(365),
+                          })
+                        }
+                        className="flex-1 px-2.5 py-2 rounded-xl bg-emerald-50 hover:bg-emerald-100 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 text-[11px] font-bold transition"
+                      >
+                        +1 yil
+                      </button>
+                    </div>
+                  </div>
+                </div>
+
                 {(() => {
-                  const base = d.clinic.plan_tier === 'Enterprise' ? 1800000 : d.clinic.plan_tier === 'Standard' ? 450000 : 900000;
-                  const remAdd = d.clinic.has_auto_reminders ? 300000 : 0;
-                  const aiAdd = d.clinic.has_ai_agent ? 700000 : 0;
-                  const total = base + remAdd + aiAdd;
+                  const calc = calculateMonthlyTariffPrice({
+                    planTier: d.clinic.plan_tier,
+                    maxTechnicians: d.clinic.max_technicians,
+                    serverQuotaGb: d.clinic.server_storage_quota_gb,
+                    cloudQuotaGb: d.clinic.cloud_storage_quota_gb,
+                    hasAutoReminders: Boolean(d.clinic.has_auto_reminders || d.clinic.enabled_modules?.auto_reminders),
+                    hasAiAgent: Boolean(d.clinic.has_ai_agent || d.clinic.enabled_modules?.ai_agent),
+                    billingCycle: d.clinic.billing_cycle === 'annual' ? 'annual' : 'monthly',
+                  });
                   return (
-                    <div className="flex items-center justify-between pt-1 text-sm">
-                      <span className="text-slate-600 dark:text-slate-300 font-semibold">Hisoblangan oylik to‘lov</span>
-                      <span className="font-black text-emerald-700 dark:text-emerald-400 tabular-nums">{uz(total)} so‘m</span>
+                    <div className="pt-2 border-t border-emerald-200/70 dark:border-emerald-900/50 space-y-1 text-xs">
+                      <div className="flex items-center justify-between text-slate-600 dark:text-slate-300">
+                        <span>Asosiy tarif ({calc.planTier})</span>
+                        <span className="tabular-nums">{uz(calc.basePrice)} so‘m</span>
+                      </div>
+                      {calc.autoRemindersAddonPrice > 0 && (
+                        <div className="flex items-center justify-between text-slate-600 dark:text-slate-300">
+                          <span>+ Avto-eslatma add-on</span>
+                          <span className="tabular-nums">{uz(calc.autoRemindersAddonPrice)} so‘m</span>
+                        </div>
+                      )}
+                      {calc.aiAgentAddonPrice > 0 && (
+                        <div className="flex items-center justify-between text-slate-600 dark:text-slate-300">
+                          <span>+ AI Administrator add-on</span>
+                          <span className="tabular-nums">{uz(calc.aiAgentAddonPrice)} so‘m</span>
+                        </div>
+                      )}
+                      {calc.paidTechnicians > 0 && (
+                        <div className="flex items-center justify-between text-slate-600 dark:text-slate-300">
+                          <span>+ Pullik texniklar ({calc.paidTechnicians} × 100 000)</span>
+                          <span className="tabular-nums">{uz(calc.technicianPrice)} so‘m</span>
+                        </div>
+                      )}
+                      {calc.serverAddonPrice > 0 && (
+                        <div className="flex items-center justify-between text-slate-600 dark:text-slate-300">
+                          <span>+ Qo‘shimcha Server SSD ({calc.extraServerGb} GB)</span>
+                          <span className="tabular-nums">{uz(calc.serverAddonPrice)} so‘m</span>
+                        </div>
+                      )}
+                      {calc.cloudAddonPrice > 0 && (
+                        <div className="flex items-center justify-between text-slate-600 dark:text-slate-300">
+                          <span>+ Qo‘shimcha Cloupard S3 ({calc.extraCloud100GbPacks * 100} GB)</span>
+                          <span className="tabular-nums">{uz(calc.cloudAddonPrice)} so‘m</span>
+                        </div>
+                      )}
+                      <div className="flex items-center justify-between pt-1 text-sm">
+                        <span className="text-slate-800 dark:text-white font-bold">
+                          {calc.billingCycle === 'annual' ? 'Hisoblangan yillik to‘lov (12 oy)' : 'Hisoblangan oylik to‘lov'}
+                        </span>
+                        <span className="font-black text-emerald-700 dark:text-emerald-400 tabular-nums">
+                          {uz(calc.periodTotalPrice)} so‘m
+                        </span>
+                      </div>
                     </div>
                   );
                 })()}
@@ -3039,7 +3392,13 @@ function SuperAdminPageContent() {
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
                   {/* Avto-eslatma */}
                   <div
-                    onClick={() => handleUpdateClinicDetails({ has_auto_reminders: !d.clinic.has_auto_reminders })}
+                    onClick={() => {
+                      const next = !d.clinic.has_auto_reminders;
+                      handleUpdateClinicDetails({
+                        has_auto_reminders: next,
+                        enabled_modules: { ...d.clinic.enabled_modules, auto_reminders: next },
+                      });
+                    }}
                     className={`cursor-pointer p-4 rounded-xl border transition ${
                       d.clinic.has_auto_reminders
                         ? 'border-blue-400 bg-white dark:bg-slate-900 shadow-xs'
@@ -3067,7 +3426,13 @@ function SuperAdminPageContent() {
 
                   {/* AI Konsultant */}
                   <div
-                    onClick={() => handleUpdateClinicDetails({ has_ai_agent: !d.clinic.has_ai_agent })}
+                    onClick={() => {
+                      const next = !d.clinic.has_ai_agent;
+                      handleUpdateClinicDetails({
+                        has_ai_agent: next,
+                        enabled_modules: { ...d.clinic.enabled_modules, ai_agent: next },
+                      });
+                    }}
                     className={`cursor-pointer p-4 rounded-xl border transition ${
                       d.clinic.has_ai_agent
                         ? 'border-purple-400 bg-white dark:bg-slate-900 shadow-xs ring-1 ring-purple-400/30'
@@ -3133,9 +3498,11 @@ function SuperAdminPageContent() {
 
           {dossierTab === 'texniklar' && (
             <div className="space-y-5">
-              <div className="flex items-center justify-between">
+              <div className="flex flex-wrap items-center justify-between gap-3">
                 <div>
-                  <h3 className="font-bold text-slate-900 dark:text-white">{tr('superadmin.linkedTechs')}</h3>
+                  <h3 className="font-bold text-slate-900 dark:text-white">
+                    {tr('superadmin.linkedTechs')} ({d.linked_technicians.length} / {d.clinic.max_technicians === null ? 'Cheksiz' : (d.clinic.max_technicians ?? 0)})
+                  </h3>
                   <p className="text-sm text-slate-400">{tr('superadmin.techLabVisibility')}</p>
                 </div>
                 <button onClick={() => setIsLinkTechModalOpen(true)} className={BTN_PRIMARY}>
@@ -3321,19 +3688,106 @@ function SuperAdminPageContent() {
             </p>
           </div>
 
-          <div className="grid grid-cols-3 gap-3">
+          {/* 5 pog'onali Tarif shablonlari */}
+          <div className="space-y-2">
+            <label className={LABEL}>{tr('superadmin.tariff')} (shablon tanlash)</label>
+            <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
+              {PLAN_ORDER.map(tier => {
+                const p = TARIF_PRESETS[tier];
+                const active = clinicForm.plan_tier === tier;
+                return (
+                  <button
+                    key={tier}
+                    type="button"
+                    onClick={() => applyTariffToClinicForm(tier)}
+                    className={`text-left p-2.5 rounded-xl border transition ${
+                      active
+                        ? 'border-blue-600 bg-blue-50/70 dark:bg-blue-950/30 ring-2 ring-blue-500/25'
+                        : 'border-slate-200 dark:border-slate-800 hover:border-slate-300'
+                    }`}
+                  >
+                    <div className="font-bold text-xs text-slate-900 dark:text-white">{p.label}</div>
+                    <div className="text-[11px] font-semibold text-blue-600 dark:text-sky-400 tabular-nums mt-0.5">
+                      {p.priceLabel}
+                    </div>
+                    <div className="text-[10px] text-slate-400 mt-0.5">
+                      {p.max_doctors === null ? 'Cheksiz' : `${p.max_doctors} dok`} · {p.cloud_storage_quota_gb} GB
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+            {clinicForm.plan_tier === 'Solo' && (
+              <p className="text-[11px] text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/50 rounded-lg px-3 py-1.5">
+                Solo tarifda yuqoridagi kirish login/paroli yakka shifokor (doctor) sifatida ochiladi va boshqa xodim rollari yopiq bo‘ladi.
+              </p>
+            )}
+          </div>
+
+          <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
             <div className="space-y-1">
-              <label className={LABEL}>{tr('superadmin.tariff')}</label>
-              <select value={clinicForm.plan_tier} onChange={e => setClinicForm({ ...clinicForm, plan_tier: e.target.value })} className={INPUT}>
-                <option>Standard</option>
-                <option>Professional</option>
-                <option>Enterprise</option>
+              <label className={LABEL}>{tr('superadmin.doctorLimit')}</label>
+              <select
+                value={clinicForm.max_doctors === null ? 'unlimited' : String(clinicForm.max_doctors)}
+                onChange={e =>
+                  setClinicForm({
+                    ...clinicForm,
+                    max_doctors: e.target.value === 'unlimited' ? null : Number(e.target.value),
+                  })
+                }
+                className={INPUT}
+              >
+                {[1, 3, 5, 7, 10, 15, 25, 50].map(n => <option key={n} value={n}>{n} ta</option>)}
+                <option value="unlimited">Cheksiz</option>
               </select>
             </div>
             <div className="space-y-1">
-              <label className={LABEL}>{tr('superadmin.doctorLimit')}</label>
-              <select value={clinicForm.max_doctors} onChange={e => setClinicForm({ ...clinicForm, max_doctors: Number(e.target.value) })} className={INPUT}>
-                {[5, 10, 15, 25].map(n => <option key={n} value={n}>{n} ta</option>)}
+              <label className={LABEL}>Filiallar limiti</label>
+              <select
+                value={clinicForm.max_branches === null ? 'unlimited' : String(clinicForm.max_branches ?? 1)}
+                onChange={e =>
+                  setClinicForm({
+                    ...clinicForm,
+                    max_branches: e.target.value === 'unlimited' ? null : Number(e.target.value),
+                  })
+                }
+                className={INPUT}
+              >
+                {[1, 2, 3, 5, 10].map(n => <option key={n} value={n}>{n} ta</option>)}
+                <option value="unlimited">Cheksiz</option>
+              </select>
+            </div>
+            <div className="space-y-1">
+              <label className={LABEL}>Bemor ko‘rinishi</label>
+              <select
+                value={clinicForm.patient_sharing_mode}
+                onChange={e =>
+                  setClinicForm({
+                    ...clinicForm,
+                    patient_sharing_mode: e.target.value as PatientSharingMode,
+                  })
+                }
+                className={INPUT}
+              >
+                <option value="isolated">Isolated (doktor alohida)</option>
+                <option value="branch">Branch (filial alohida)</option>
+                <option value="shared">Shared (umumiy)</option>
+              </select>
+            </div>
+            <div className="space-y-1">
+              <label className={LABEL}>Pullik texnik limiti</label>
+              <select
+                value={clinicForm.max_technicians === null ? 'unlimited' : String(clinicForm.max_technicians ?? 0)}
+                onChange={e =>
+                  setClinicForm({
+                    ...clinicForm,
+                    max_technicians: e.target.value === 'unlimited' ? null : Number(e.target.value),
+                  })
+                }
+                className={INPUT}
+              >
+                {[0, 1, 2, 3, 5].map(n => <option key={n} value={n}>{n} ta</option>)}
+                <option value="unlimited">Cheksiz (Tekin)</option>
               </select>
             </div>
             <div className="space-y-1">
@@ -3343,9 +3797,12 @@ function SuperAdminPageContent() {
                 onChange={e => setClinicForm({ ...clinicForm, cloud_storage_quota_gb: Number(e.target.value), storage_quota_gb: Number(e.target.value) })}
                 className={INPUT}
               >
-                {[200, 500, 1000, 2000, 5000].map(n => <option key={n} value={n}>{n >= 1000 ? `${n / 1000} TB (${n} GB)` : `${n} GB`}</option>)}
+                {[0, 100, 200, 300, 500, 1024, 2048, 5120].map(n => (
+                  <option key={n} value={n}>
+                    {n === 0 ? '0 GB (yopiq)' : n >= 1024 ? `${n / 1024} TB (${n} GB)` : `${n} GB`}
+                  </option>
+                ))}
               </select>
-              <p className="text-[10px] text-slate-400">Fotolar, videolar, rentgen, 3D skan</p>
             </div>
             <div className="space-y-1">
               <label className={LABEL}>Server xotira (Baza/Matn)</label>
@@ -3354,28 +3811,34 @@ function SuperAdminPageContent() {
                 onChange={e => setClinicForm({ ...clinicForm, server_storage_quota_gb: Number(e.target.value) })}
                 className={INPUT}
               >
-                {[5, 10, 20, 50, 100].map(n => <option key={n} value={n}>{n} GB</option>)}
+                {[0.5, 1, 2, 3, 5, 10, 20, 50].map(n => <option key={n} value={n}>{n} GB</option>)}
               </select>
-              <p className="text-[10px] text-slate-400">Baza matnlari, xodimlar suratlari, hisobotlar</p>
             </div>
           </div>
+
           {/* Tarif imkoniyatlari: Avto-eslatma & AI Konsultant */}
           <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/50 space-y-3">
             <span className="text-xs font-bold text-slate-800 dark:text-slate-200 flex items-center gap-1.5">
-              <Sparkles className="w-3.5 h-3.5 text-purple-600" /> Tarifga kiritiladigan aqlli funksiyalar:
+              <Sparkles className="w-3.5 h-3.5 text-purple-600" /> Tarifga kiritiladigan modullar:
             </span>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <label className="flex items-start gap-2.5 p-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 cursor-pointer hover:border-blue-400 transition">
                 <input
                   type="checkbox"
                   checked={clinicForm.has_auto_reminders}
-                  onChange={e => setClinicForm({ ...clinicForm, has_auto_reminders: e.target.checked })}
+                  onChange={e =>
+                    setClinicForm({
+                      ...clinicForm,
+                      has_auto_reminders: e.target.checked,
+                      enabled_modules: { ...clinicForm.enabled_modules, auto_reminders: e.target.checked },
+                    })
+                  }
                   className="w-4 h-4 accent-blue-600 mt-0.5 rounded"
                 />
                 <div>
                   <span className="text-xs font-bold text-slate-900 dark:text-white block">{tr('superadmin.autoReminder')}</span>
                   <span className="text-[11px] text-slate-500 dark:text-slate-400 block mt-0.5 leading-tight">
-                    SMS/Telegram eslatmalar va javobga qarab qabul statusini yangilash
+                    Telegram/SMS eslatmalar va javobga qarab qabul statusini yangilash
                   </span>
                 </div>
               </label>
@@ -3384,7 +3847,13 @@ function SuperAdminPageContent() {
                 <input
                   type="checkbox"
                   checked={clinicForm.has_ai_agent}
-                  onChange={e => setClinicForm({ ...clinicForm, has_ai_agent: e.target.checked })}
+                  onChange={e =>
+                    setClinicForm({
+                      ...clinicForm,
+                      has_ai_agent: e.target.checked,
+                      enabled_modules: { ...clinicForm.enabled_modules, ai_agent: e.target.checked },
+                    })
+                  }
                   className="w-4 h-4 accent-purple-600 mt-0.5 rounded"
                 />
                 <div>
@@ -3395,36 +3864,114 @@ function SuperAdminPageContent() {
                 </div>
               </label>
             </div>
+            <div className="flex flex-wrap gap-1.5 pt-1">
+              {CLINIC_MODULES.filter(m => m.key !== 'auto_reminders' && m.key !== 'ai_agent').map(m => {
+                const on = clinicForm.enabled_modules?.[m.key] === true;
+                return (
+                  <button
+                    key={m.key}
+                    type="button"
+                    onClick={() =>
+                      setClinicForm({
+                        ...clinicForm,
+                        enabled_modules: { ...clinicForm.enabled_modules, [m.key]: !on },
+                      })
+                    }
+                    className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold border transition ${
+                      on
+                        ? 'bg-blue-50 border-blue-300 text-blue-700 dark:bg-blue-950/40 dark:border-blue-700 dark:text-blue-300'
+                        : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-400'
+                    }`}
+                  >
+                    {on ? '✓ ' : '✕ '}
+                    {m.label}
+                  </button>
+                );
+              })}
+            </div>
           </div>
 
-          {/* Hisoblangan oylik tarif — tanlangan modullarga qarab */}
+          {/* Obuna davri (Oylik / Yillik) + Tugash sanasi */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div className="space-y-1">
+              <label className={LABEL}>To‘lov davri</label>
+              <select
+                value={clinicForm.billing_cycle}
+                onChange={e => {
+                  const nextCycle = e.target.value as 'monthly' | 'annual';
+                  setClinicForm({
+                    ...clinicForm,
+                    billing_cycle: nextCycle,
+                    subscription_expires_at: isoDateAfterDays(nextCycle === 'annual' ? 365 : 30),
+                  });
+                }}
+                className={INPUT}
+              >
+                <option value="monthly">Oylik obuna (30 kun)</option>
+                <option value="annual">Yillik obuna (365 kun)</option>
+              </select>
+            </div>
+            <div className="space-y-1">
+              <label className={LABEL}>Obuna tugash sanasi</label>
+              <input
+                type="date"
+                value={clinicForm.subscription_expires_at}
+                onChange={e => setClinicForm({ ...clinicForm, subscription_expires_at: e.target.value })}
+                className={INPUT}
+              />
+            </div>
+          </div>
+
+          {/* Hisoblangan oylik/yillik tarif — tarif + AI + Eslatma + texnik + qo'shimcha GB */}
           {(() => {
-            const base = clinicForm.plan_tier === 'Enterprise' ? 1800000 : clinicForm.plan_tier === 'Standard' ? 450000 : 900000;
-            const remAdd = clinicForm.has_auto_reminders ? 300000 : 0;
-            const aiAdd = clinicForm.has_ai_agent ? 700000 : 0;
-            const total = base + remAdd + aiAdd;
+            const calc = calculateMonthlyTariffPrice({
+              planTier: clinicForm.plan_tier,
+              maxTechnicians: clinicForm.max_technicians,
+              serverQuotaGb: clinicForm.server_storage_quota_gb,
+              cloudQuotaGb: clinicForm.cloud_storage_quota_gb,
+              hasAutoReminders: clinicForm.has_auto_reminders,
+              hasAiAgent: clinicForm.has_ai_agent,
+              billingCycle: clinicForm.billing_cycle,
+            });
             const fmt = (n: number) => n.toLocaleString('ru-RU');
             return (
               <div className="p-4 rounded-xl border border-emerald-200 dark:border-emerald-900/60 bg-emerald-50/60 dark:bg-emerald-950/20 space-y-1.5">
                 <span className="text-xs font-bold text-emerald-800 dark:text-emerald-300 flex items-center gap-1.5">
-                  <Sparkles className="w-3.5 h-3.5" /> Hisoblangan oylik tarif
+                  <Sparkles className="w-3.5 h-3.5" /> Hisoblangan {calc.billingCycle === 'annual' ? 'yillik' : 'oylik'} tarif
                 </span>
                 <div className="flex items-center justify-between text-[11px] text-slate-600 dark:text-slate-400">
-                  <span>Asosiy tarif ({clinicForm.plan_tier})</span><span className="tabular-nums">{fmt(base)} so‘m</span>
+                  <span>Asosiy tarif ({calc.planTier})</span><span className="tabular-nums">{fmt(calc.basePrice)} so‘m</span>
                 </div>
-                {clinicForm.has_auto_reminders && (
+                {calc.autoRemindersAddonPrice > 0 && (
                   <div className="flex items-center justify-between text-[11px] text-slate-600 dark:text-slate-400">
-                    <span>+ Avto-eslatma moduli</span><span className="tabular-nums">{fmt(remAdd)} so‘m</span>
+                    <span>+ Avto-eslatma add-on</span><span className="tabular-nums">{fmt(calc.autoRemindersAddonPrice)} so‘m</span>
                   </div>
                 )}
-                {clinicForm.has_ai_agent && (
+                {calc.aiAgentAddonPrice > 0 && (
                   <div className="flex items-center justify-between text-[11px] text-slate-600 dark:text-slate-400">
-                    <span>+ AI Administrator moduli</span><span className="tabular-nums">{fmt(aiAdd)} so‘m</span>
+                    <span>+ AI Administrator add-on</span><span className="tabular-nums">{fmt(calc.aiAgentAddonPrice)} so‘m</span>
+                  </div>
+                )}
+                {calc.paidTechnicians > 0 && (
+                  <div className="flex items-center justify-between text-[11px] text-slate-600 dark:text-slate-400">
+                    <span>+ Pullik texniklar ({calc.paidTechnicians} × 100 000)</span><span className="tabular-nums">{fmt(calc.technicianPrice)} so‘m</span>
+                  </div>
+                )}
+                {calc.serverAddonPrice > 0 && (
+                  <div className="flex items-center justify-between text-[11px] text-slate-600 dark:text-slate-400">
+                    <span>+ Qo‘shimcha Server SSD ({calc.extraServerGb} GB)</span><span className="tabular-nums">{fmt(calc.serverAddonPrice)} so‘m</span>
+                  </div>
+                )}
+                {calc.cloudAddonPrice > 0 && (
+                  <div className="flex items-center justify-between text-[11px] text-slate-600 dark:text-slate-400">
+                    <span>+ Qo‘shimcha Cloupard S3 ({calc.extraCloud100GbPacks * 100} GB)</span><span className="tabular-nums">{fmt(calc.cloudAddonPrice)} so‘m</span>
                   </div>
                 )}
                 <div className="flex items-center justify-between pt-1.5 mt-1 border-t border-emerald-200 dark:border-emerald-900/60">
-                  <span className="text-sm font-black text-slate-900 dark:text-white">{tr('superadmin.perMonth')}</span>
-                  <span className="text-sm font-black text-emerald-700 dark:text-emerald-400 tabular-nums">{fmt(total)} so‘m</span>
+                  <span className="text-sm font-black text-slate-900 dark:text-white">
+                    {calc.billingCycle === 'annual' ? 'Yillik jami (12 oy)' : tr('superadmin.perMonth')}
+                  </span>
+                  <span className="text-sm font-black text-emerald-700 dark:text-emerald-400 tabular-nums">{fmt(calc.periodTotalPrice)} so‘m</span>
                 </div>
               </div>
             );

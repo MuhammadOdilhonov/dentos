@@ -1860,8 +1860,16 @@ export default function PhotoProtocolStudio({
       if (Math.hypot(ev.clientX - sx, ev.clientY - sy) < 3 && !hasMoved) return;
       hasMoved = true;
 
-      const dx = ((ev.clientX - sx) / rect.width) * 100;
-      const dy = ((ev.clientY - sy) / rect.height) * 100;
+      const rawPxX = ev.clientX - sx;
+      const rawPxY = ev.clientY - sy;
+      const rad = ((initRotation || 0) * Math.PI) / 180;
+      const cosR = Math.cos(rad);
+      const sinR = Math.sin(rad);
+      const isCornerResize = Boolean(corner && corner !== 'rotate' && !corner.startsWith('rotate'));
+      const localPxX = isCornerResize ? rawPxX * cosR + rawPxY * sinR : rawPxX;
+      const localPxY = isCornerResize ? -rawPxX * sinR + rawPxY * cosR : rawPxY;
+      const dx = (localPxX / rect.width) * 100;
+      const dy = (localPxY / rect.height) * 100;
 
       let newX = initX;
       let newY = initY;
@@ -1903,12 +1911,15 @@ export default function PhotoProtocolStudio({
         }
 
         // Corner dragging with smooth proportional aspect-ratio scaling
+        const isRot = (initRotation || 0) % 360 !== 0;
+        const minScale = Math.max(0.08, 4 / initW, 4 / initH);
         if (corner === 'se') {
           // Bottom-Right corner: Anchor is Top-Left (initX, initY)
           const delta = (dx + dy * aspectRatio) / 2;
-          const scale = Math.max(0.08, (initW + delta) / initW);
-          newW = bound(initW * scale, 5, 100 - initX);
-          newH = bound(initH * scale, 5, 100 - initY);
+          const maxScale = isRot ? 4 : Math.min((100 - initX) / initW, (100 - initY) / initH);
+          const scale = bound((initW + delta) / initW, minScale, Math.max(minScale, maxScale));
+          newW = initW * scale;
+          newH = initH * scale;
           newX = initX;
           newY = initY;
           if (initialEl.type !== 'image') {
@@ -1917,9 +1928,10 @@ export default function PhotoProtocolStudio({
         } else if (corner === 'ne') {
           // Top-Right corner: Anchor is Bottom-Left (initX, initY + initH)
           const delta = (dx - dy * aspectRatio) / 2;
-          const scale = Math.max(0.08, (initW + delta) / initW);
-          newW = bound(initW * scale, 5, 100 - initX);
-          newH = bound(initH * scale, 5, initY + initH);
+          const maxScale = isRot ? 4 : Math.min((100 - initX) / initW, (initY + initH) / initH);
+          const scale = bound((initW + delta) / initW, minScale, Math.max(minScale, maxScale));
+          newW = initW * scale;
+          newH = initH * scale;
           newX = initX;
           newY = initY + initH - newH;
           if (initialEl.type !== 'image') {
@@ -1928,9 +1940,10 @@ export default function PhotoProtocolStudio({
         } else if (corner === 'sw') {
           // Bottom-Left corner: Anchor is Top-Right (initX + initW, initY)
           const delta = (-dx + dy * aspectRatio) / 2;
-          const scale = Math.max(0.08, (initW + delta) / initW);
-          newW = bound(initW * scale, 5, initX + initW);
-          newH = bound(initH * scale, 5, 100 - initY);
+          const maxScale = isRot ? 4 : Math.min((initX + initW) / initW, (100 - initY) / initH);
+          const scale = bound((initW + delta) / initW, minScale, Math.max(minScale, maxScale));
+          newW = initW * scale;
+          newH = initH * scale;
           newX = initX + initW - newW;
           newY = initY;
           if (initialEl.type !== 'image') {
@@ -1939,9 +1952,10 @@ export default function PhotoProtocolStudio({
         } else if (corner === 'nw') {
           // Top-Left corner: Anchor is Bottom-Right (initX + initW, initY + initH)
           const delta = (-dx - dy * aspectRatio) / 2;
-          const scale = Math.max(0.08, (initW + delta) / initW);
-          newW = bound(initW * scale, 5, initX + initW);
-          newH = bound(initH * scale, 5, initY + initH);
+          const maxScale = isRot ? 4 : Math.min((initX + initW) / initW, (initY + initH) / initH);
+          const scale = bound((initW + delta) / initW, minScale, Math.max(minScale, maxScale));
+          newW = initW * scale;
+          newH = initH * scale;
           newX = initX + initW - newW;
           newY = initY + initH - newH;
           if (initialEl.type !== 'image') {
@@ -1950,18 +1964,28 @@ export default function PhotoProtocolStudio({
         } else {
           // Edge handles (e, w, s, n) for direct width/height stretch
           if (corner === 'e') {
-            newW = bound(initW + dx, 4, 100 - initX);
+            newW = bound(initW + dx, 4, isRot ? 150 : 100 - initX);
             newX = initX;
           } else if (corner === 'w') {
-            newX = bound(initX + dx, 0, initX + initW - 4);
+            newX = bound(initX + dx, isRot ? -50 : 0, initX + initW - 4);
             newW = initX + initW - newX;
           } else if (corner === 's') {
-            newH = bound(initH + dy, 4, 100 - initY);
+            newH = bound(initH + dy, 4, isRot ? 150 : 100 - initY);
             newY = initY;
           } else if (corner === 'n') {
-            newY = bound(initY + dy, 0, initY + initH - 4);
+            newY = bound(initY + dy, isRot ? -50 : 0, initY + initH - 4);
             newH = initY + initH - newY;
           }
+        }
+
+        // Rotate local center shift back to screen space so the opposite anchor stays pinned at any rotation angle
+        if ((initRotation || 0) % 360 !== 0) {
+          const dCxLocalPx = ((newX + newW / 2) - (initX + initW / 2)) * (rect.width / 100);
+          const dCyLocalPx = ((newY + newH / 2) - (initY + initH / 2)) * (rect.height / 100);
+          const dCxScreenPx = dCxLocalPx * cosR - dCyLocalPx * sinR;
+          const dCyScreenPx = dCxLocalPx * sinR + dCyLocalPx * cosR;
+          newX = (initX + initW / 2) + (dCxScreenPx / rect.width) * 100 - newW / 2;
+          newY = (initY + initH / 2) + (dCyScreenPx / rect.height) * 100 - newH / 2;
         }
       } else {
         // Element moving (dragging whole box)
@@ -2739,18 +2763,28 @@ export default function PhotoProtocolStudio({
                     )}
 
                     {/* 8 Circular Drag Handles with Proportional Scaling */}
-                    {isSelected && !isMasking && (
-                      <>
-                        <span className={`${css.handle} ${css.nw}`} onPointerDown={(e) => handlePointerDown(e, item.id, 'nw')} />
-                        <span className={`${css.handle} ${css.ne}`} onPointerDown={(e) => handlePointerDown(e, item.id, 'ne')} />
-                        <span className={`${css.handle} ${css.sw}`} onPointerDown={(e) => handlePointerDown(e, item.id, 'sw')} />
-                        <span className={`${css.handle} ${css.se}`} onPointerDown={(e) => handlePointerDown(e, item.id, 'se')} />
-                        <span className={`${css.handle} ${css.n}`} onPointerDown={(e) => handlePointerDown(e, item.id, 'n')} />
-                        <span className={`${css.handle} ${css.s}`} onPointerDown={(e) => handlePointerDown(e, item.id, 's')} />
-                        <span className={`${css.handle} ${css.w}`} onPointerDown={(e) => handlePointerDown(e, item.id, 'w')} />
-                        <span className={`${css.handle} ${css.e}`} onPointerDown={(e) => handlePointerDown(e, item.id, 'e')} />
-                      </>
-                    )}
+                    {isSelected && !isMasking && (() => {
+                      const rot = item.rotation || 0;
+                      const getCursor = (baseAngle: number) => {
+                        const a = (((baseAngle + rot) % 180) + 180) % 180;
+                        if (a < 22.5 || a >= 157.5) return 'ew-resize';
+                        if (a < 67.5) return 'nwse-resize';
+                        if (a < 112.5) return 'ns-resize';
+                        return 'nesw-resize';
+                      };
+                      return (
+                        <>
+                          <span style={{ cursor: getCursor(45) }} className={`${css.handle} ${css.nw}`} onPointerDown={(e) => handlePointerDown(e, item.id, 'nw')} />
+                          <span style={{ cursor: getCursor(135) }} className={`${css.handle} ${css.ne}`} onPointerDown={(e) => handlePointerDown(e, item.id, 'ne')} />
+                          <span style={{ cursor: getCursor(135) }} className={`${css.handle} ${css.sw}`} onPointerDown={(e) => handlePointerDown(e, item.id, 'sw')} />
+                          <span style={{ cursor: getCursor(45) }} className={`${css.handle} ${css.se}`} onPointerDown={(e) => handlePointerDown(e, item.id, 'se')} />
+                          <span style={{ cursor: getCursor(90) }} className={`${css.handle} ${css.n}`} onPointerDown={(e) => handlePointerDown(e, item.id, 'n')} />
+                          <span style={{ cursor: getCursor(90) }} className={`${css.handle} ${css.s}`} onPointerDown={(e) => handlePointerDown(e, item.id, 's')} />
+                          <span style={{ cursor: getCursor(0) }} className={`${css.handle} ${css.w}`} onPointerDown={(e) => handlePointerDown(e, item.id, 'w')} />
+                          <span style={{ cursor: getCursor(0) }} className={`${css.handle} ${css.e}`} onPointerDown={(e) => handlePointerDown(e, item.id, 'e')} />
+                        </>
+                      );
+                    })()}
                   </div>
                 );
               })}
@@ -2854,14 +2888,19 @@ export default function PhotoProtocolStudio({
               const elW = (selectedEl.width / 100) * paperW;
               const elH = ((selectedEl.height ?? (selectedEl.type === 'image' ? 40 : 15)) / 100) * paperH;
               const elCenterX = elLeft + elW / 2;
-              const elBottom = elTop + elH;
+              const elCenterY = elTop + elH / 2;
+              const rotRad = ((selectedEl.rotation || 0) * Math.PI) / 180;
+              const visualH = elW * Math.abs(Math.sin(rotRad)) + elH * Math.abs(Math.cos(rotRad));
+              const visualTop = elCenterY - visualH / 2;
+              const visualBottom = elCenterY + visualH / 2;
+              const elBottom = visualBottom;
 
               // 1. Horizontal Callout Bar position:
               // Primary: directly above the element ("tepasiga").
               // Fallback if near top: directly below the element ("tegiga").
               const calloutW = selectedEl.type === 'image' ? 330 : 270;
               const calloutLeft = Math.max(8, Math.min(paperW - calloutW - 8, elCenterX - calloutW / 2));
-              const calloutTop = elTop >= 46 ? elTop - 42 : elBottom + 8;
+              const calloutTop = visualTop >= 46 ? visualTop - 42 : visualBottom + 8;
 
               // 2. Vertical Context Menu position:
               // Menu size: ~220px wide, ~290px tall (image) / ~220px tall (text)

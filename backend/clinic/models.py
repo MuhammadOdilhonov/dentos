@@ -64,6 +64,8 @@ class Employee(PasswordModel):
 
 class Patient(models.Model):
     clinic = models.ForeignKey('ClinicTenant', on_delete=models.CASCADE, null=True, blank=True, related_name='patients')
+    branch = models.ForeignKey('Branch', on_delete=models.SET_NULL, null=True, blank=True, related_name='patients')
+    assigned_doctor = models.ForeignKey(Employee, on_delete=models.SET_NULL, null=True, blank=True, related_name='assigned_patients')
     full_name = models.CharField(max_length=255)
     phone = models.CharField(max_length=20)
     category_status = models.CharField(max_length=50, default='Обычный') # VIP, Постоянный, Первичный, etc.
@@ -292,7 +294,16 @@ class ClinicTenant(models.Model):
     director_name = models.CharField(max_length=255, blank=True, default='Музаффар Олимов')
     phone = models.CharField(max_length=50, blank=True, default='+998 71 200-00-32')
     plan_tier = models.CharField(max_length=50, default='Pro')
-    max_doctors = models.PositiveIntegerField(default=10)
+    max_doctors = models.PositiveIntegerField(default=10, null=True, blank=True)
+    max_branches = models.PositiveIntegerField(default=1, null=True, blank=True)
+    role_limits = models.JSONField(default=dict, blank=True)
+    PATIENT_SHARING_CHOICES = (
+        ('isolated', 'Alohida (faqat o‘z doktori)'),
+        ('branch', 'Filial bo‘yicha'),
+        ('shared', 'Umumiy (barcha doktor va filiallar)'),
+    )
+    patient_sharing_mode = models.CharField(max_length=20, choices=PATIENT_SHARING_CHOICES, default='shared')
+    max_technicians = models.PositiveIntegerField(default=0, null=True, blank=True)
     storage_quota_gb = models.DecimalField(max_digits=8, decimal_places=2, default=50.0)
     storage_used_gb = models.DecimalField(max_digits=8, decimal_places=2, default=0.0)  # yangi klinika 0 GB dan boshlaydi, real data bo'yicha hisoblanadi
     cloud_storage_quota_gb = models.DecimalField(max_digits=8, decimal_places=2, default=1000.0) # Cloupard S3 kvotasi (GB, masalan 1000 GB = 1 TB)
@@ -302,11 +313,22 @@ class ClinicTenant(models.Model):
     has_auto_reminders = models.BooleanField(default=False) # Avtomatik eslatma va nlp status yangilash moduli
     has_ai_agent = models.BooleanField(default=False) # Sun'iy intellektli administrator/zapis yozish moduli
     ai_agent_settings = models.JSONField(default=dict, blank=True) # AI konsultatsiya va qabul sozlamalari
+    BILLING_CYCLE_CHOICES = (
+        ('monthly', 'Oylik'),
+        ('annual', 'Yillik'),
+    )
+    billing_cycle = models.CharField(max_length=20, choices=BILLING_CYCLE_CHOICES, default='monthly')
+    subscription_started_at = models.DateField(null=True, blank=True)
+    subscription_expires_at = models.DateField(null=True, blank=True)
     status = models.CharField(max_length=20, default='active') # active, paused
     created_at = models.DateTimeField(auto_now_add=True)
 
     def save(self, *args, **kwargs):
-        if self.cloud_storage_quota_gb and not self.storage_quota_gb:
+        if self._state.adding and self.max_technicians == 0:
+            from .tariffs import normalize_plan_tier
+            if normalize_plan_tier(self.plan_tier) in ('Pro', 'VIP'):
+                self.max_technicians = None
+        if self.cloud_storage_quota_gb is not None and (not self.storage_quota_gb or self.cloud_storage_quota_gb == 0):
             self.storage_quota_gb = self.cloud_storage_quota_gb
         super().save(*args, **kwargs)
 

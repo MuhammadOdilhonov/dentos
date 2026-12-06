@@ -5,6 +5,17 @@ import Link from 'next/link';
 import { clinicApi } from '../../lib/api';
 import { useI18n } from '../../lib/i18n';
 import { useAuth } from '../../lib/auth';
+import { isModuleEnabled, isSoloPlan, CLINIC_MODULES } from '../../lib/modules';
+import {
+  normalizePlanTier,
+  getPlanPreset,
+  TARIF_PRESETS,
+  PLAN_ORDER,
+  calculateMonthlyTariffPrice,
+  SUPPORT_PHONE,
+  type PlanTier,
+} from '../../lib/tariffs';
+import TariffLockCard from '../../components/TariffLockCard';
 import PhoneInput from '../../components/PhoneInput';
 import MapPickerModal from '../../components/MapPickerModal';
 import { useRouter } from 'next/navigation';
@@ -47,7 +58,9 @@ import {
   Save,
   Cloud,
   Server,
-  AlertTriangle
+  AlertTriangle,
+  Crown,
+  CalendarClock
 } from 'lucide-react';
 import { WorkplaceItem, SpecialtyItem, Branch, specialtyLabel, ClinicStorageDetail } from '../../lib/types';
 
@@ -66,14 +79,46 @@ export default function SettingsPage() {
   const { user, updateCurrentUser } = useAuth();
   const router = useRouter();
 
-  // Faqat direktor va direktor o'rinbosari uchun
+  // Direktor, direktor o'rinbosari va Solo shifokor uchun
   useEffect(() => {
-    if (user && user.role !== 'director' && user.role !== 'deputy_director') router.replace('/');
+    if (!user) return;
+    const allowed = user.role === 'director' || user.role === 'deputy_director' || isSoloPlan(user);
+    if (!allowed) router.replace('/');
   }, [user, router]);
 
-
   // Bo'limlar
-  const [activeSection, setActiveSection] = useState<'profile' | 'social' | 'templates' | 'reminders' | 'chairs' | 'specialties' | 'branches' | 'storage'>('profile');
+  const [activeSection, setActiveSection] = useState<'tariff' | 'profile' | 'social' | 'templates' | 'reminders' | 'chairs' | 'specialties' | 'branches' | 'storage'>('tariff');
+
+  // URL ?tab= parametri bo'yicha bo'limni sinxronlash
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const tParam = new URLSearchParams(window.location.search).get('tab');
+    const valid = new Set(['tariff', 'profile', 'social', 'templates', 'reminders', 'chairs', 'specialties', 'branches', 'storage']);
+    if (tParam && valid.has(tParam)) {
+      setActiveSection(tParam as any);
+    }
+  }, []);
+
+  // Tarif kalkulyatori (foydalanuvchi "qo'shsa qanaqa narx bo'ladi" deb hisoblashi uchun)
+  const [simPlan, setSimPlan] = useState<PlanTier>(() => normalizePlanTier(user?.planTier));
+  const [simCycle, setSimCycle] = useState<'monthly' | 'annual'>(() => (user?.billingCycle === 'annual' ? 'annual' : 'monthly'));
+  const [simAiAgent, setSimAiAgent] = useState<boolean>(() => isModuleEnabled(user, 'ai_agent'));
+  const [simAutoRem, setSimAutoRem] = useState<boolean>(() => isModuleEnabled(user, 'auto_reminders'));
+  const [simExtraCloudGb, setSimExtraCloudGb] = useState<number>(0);
+  const [simTechs, setSimTechs] = useState<number>(() => Math.max(0, Number(user?.maxTechnicians ?? 0) || 0));
+
+  useEffect(() => {
+    if (!user) return;
+    const tier = normalizePlanTier(user.planTier);
+    setSimPlan(tier);
+    setSimCycle(user.billingCycle === 'annual' ? 'annual' : 'monthly');
+    setSimAiAgent(isModuleEnabled(user, 'ai_agent'));
+    setSimAutoRem(isModuleEnabled(user, 'auto_reminders'));
+    const baseCloud = getPlanPreset(tier).cloud_storage_quota_gb;
+    const curCloud = Number(user.cloudStorageQuotaGb ?? baseCloud);
+    setSimExtraCloudGb(Math.max(0, curCloud - baseCloud));
+    setSimTechs(Math.max(0, Number(user.maxTechnicians ?? 0) || 0));
+  }, [user?.clinicId, user?.planTier]);
 
   // ── Xotira va Quotalar (Cloud Cloupard & Asosiy Server) ──
   const [storageDetail, setStorageDetail] = useState<ClinicStorageDetail | null>(null);
@@ -393,6 +438,27 @@ export default function SettingsPage() {
     loadWorkplacesAndSpecialties();
   }, []);
 
+  const [sharingSaving, setSharingSaving] = useState(false);
+  const [sharingFeedback, setSharingFeedback] = useState('');
+
+  const handleChangeSharingMode = async (mode: 'shared' | 'branch') => {
+    setSharingSaving(true);
+    setSharingFeedback('');
+    try {
+      const res = await clinicApi.setClinicSharingMode(mode);
+      updateCurrentUser({ patientSharingMode: res.patient_sharing_mode });
+      setSharingFeedback(
+        res.patient_sharing_mode === 'shared'
+          ? 'Bemor bazasi barcha filiallar va shifokorlar uchun umumiy qilindi.'
+          : 'Bemor bazasi har bir filial kesimida alohida qilindi.'
+      );
+    } catch (err: any) {
+      setSharingFeedback(err?.message || "Rejimni o'zgartirishda xatolik");
+    } finally {
+      setSharingSaving(false);
+    }
+  };
+
   const handleOpenAddBranch = () => {
     setEditingBranch(null);
     setBranchName('');
@@ -642,9 +708,14 @@ export default function SettingsPage() {
   };
 
   useEffect(() => {
-    clinicApi.getReminderConfig().then((c) => { if (c && c.day) setRemCfg(c); });
-    loadAiSettings();
-  }, []);
+    if (!user) return;
+    if (isModuleEnabled(user, 'auto_reminders')) {
+      clinicApi.getReminderConfig().then((c) => { if (c && c.day) setRemCfg(c); });
+    }
+    if (isModuleEnabled(user, 'ai_agent')) {
+      loadAiSettings();
+    }
+  }, [user?.clinicId]);
   const saveRemCfg = async () => {
     if (!remCfg) return;
     setRemSaving(true);
@@ -737,6 +808,7 @@ export default function SettingsPage() {
 
   // Backenddan Telegram holatini avtomatik sinxronlash
   useEffect(() => {
+    if (!user || !isModuleEnabled(user, 'telegram')) return;
     clinicApi.telegramStatus().then((st) => {
       if (st) {
         setConn((prev) => ({
@@ -750,7 +822,7 @@ export default function SettingsPage() {
         }));
       }
     });
-  }, []);
+  }, [user?.clinicId]);
 
   // WhatsApp Cloud API config
   const [showWaConfig, setShowWaConfig] = useState(false);
@@ -972,6 +1044,30 @@ export default function SettingsPage() {
         <aside className="lg:col-span-1">
           <nav className="space-y-1">
             <button
+              onClick={() => setActiveSection('tariff')}
+              className={`w-full flex items-center justify-between px-3.5 py-2.5 rounded-xl text-sm font-semibold transition ${
+                activeSection === 'tariff'
+                  ? 'bg-blue-600 text-white shadow-sm'
+                  : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+              }`}
+            >
+              <div className="flex items-center gap-2.5 min-w-0">
+                <Crown className="w-4 h-4 shrink-0 text-amber-400" />
+                <span className="truncate">Tarif va Obuna</span>
+              </div>
+              <span
+                className={`px-1.5 py-0.5 rounded text-[10px] font-bold shrink-0 ${
+                  activeSection === 'tariff'
+                    ? 'bg-white/20 text-white'
+                    : user?.daysRemaining !== undefined && user?.daysRemaining !== null && user.daysRemaining <= 10
+                      ? 'bg-rose-100 text-rose-700 dark:bg-rose-950 dark:text-rose-300'
+                      : 'bg-blue-50 text-blue-700 dark:bg-blue-950/60 dark:text-sky-300'
+                }`}
+              >
+                {user?.planTier || 'Standard'}
+              </span>
+            </button>
+            <button
               onClick={() => setActiveSection('profile')}
               className={`w-full flex items-center gap-2.5 px-3.5 py-2.5 rounded-xl text-sm font-semibold transition ${
                 activeSection === 'profile'
@@ -1080,6 +1176,423 @@ export default function SettingsPage() {
 
         {/* Bo'lim mazmuni */}
         <section className="lg:col-span-3 space-y-4">
+          {activeSection === 'tariff' && (() => {
+            const currentTier = normalizePlanTier(user?.planTier);
+            const currentPreset = getPlanPreset(currentTier);
+            const currentCycle = user?.billingCycle === 'annual' ? 'annual' : 'monthly';
+            const currentCalc = calculateMonthlyTariffPrice({
+              planTier: currentTier,
+              maxTechnicians: user?.maxTechnicians,
+              serverQuotaGb: user?.serverStorageQuotaGb ?? currentPreset.server_storage_quota_gb,
+              cloudQuotaGb: user?.cloudStorageQuotaGb ?? currentPreset.cloud_storage_quota_gb,
+              hasAutoReminders: isModuleEnabled(user, 'auto_reminders'),
+              hasAiAgent: isModuleEnabled(user, 'ai_agent'),
+              billingCycle: currentCycle,
+            });
+            const simPreset = getPlanPreset(simPlan);
+            const simCalc = calculateMonthlyTariffPrice({
+              planTier: simPlan,
+              maxTechnicians: simPlan === 'Pro' || simPlan === 'VIP' ? null : simTechs,
+              cloudQuotaGb: simPreset.cloud_storage_quota_gb + simExtraCloudGb,
+              hasAutoReminders: simAutoRem,
+              hasAiAgent: simAiAgent,
+              billingCycle: simCycle,
+            });
+            const fmtUzs = (n: number) => n.toLocaleString('ru-RU');
+            const days = user?.daysRemaining;
+            const phone = user?.supportPhone || SUPPORT_PHONE;
+            return (
+              <div className="space-y-6 animate-in fade-in">
+                {/* 1. Joriy tarif va obuna holati */}
+                <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-xs p-6 space-y-5">
+                  <div className="flex flex-wrap items-start justify-between gap-4 pb-4 border-b border-slate-100 dark:border-slate-800">
+                    <div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="px-3 py-1 rounded-xl text-xs font-black bg-blue-600 text-white">
+                          {currentPreset.label}
+                        </span>
+                        <span className="px-2.5 py-1 rounded-xl text-xs font-bold bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200">
+                          {currentCycle === 'annual' ? 'Yillik obuna' : 'Oylik obuna'}
+                        </span>
+                        {days !== undefined && days !== null && (
+                          <span
+                            className={`px-2.5 py-1 rounded-xl text-xs font-bold flex items-center gap-1 ${
+                              days <= 3
+                                ? 'bg-rose-100 text-rose-700 dark:bg-rose-950/60 dark:text-rose-300'
+                                : days <= 10
+                                  ? 'bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300'
+                                  : 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300'
+                            }`}
+                          >
+                            <CalendarClock className="w-3.5 h-3.5" />
+                            {days <= 0 ? 'Muddati tugagan!' : `${days} kun qoldi`}
+                          </span>
+                        )}
+                      </div>
+                      <h2 className="text-lg font-black text-slate-900 dark:text-white mt-2">
+                        Joriy tarif rejasi va to‘lov tarkibi
+                      </h2>
+                      <p className="text-xs text-slate-500 dark:text-slate-400">
+                        {currentPreset.tagline}
+                        {user?.subscriptionExpiresAt ? ` · Tugash sanasi: ${user.subscriptionExpiresAt}` : ''}
+                      </p>
+                    </div>
+                    <div className="text-right">
+                      <p className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
+                        {currentCycle === 'annual' ? 'Yillik jami to‘lov' : 'Joriy oylik to‘lov'}
+                      </p>
+                      <p className="text-2xl font-black text-emerald-600 dark:text-emerald-400 tabular-nums">
+                        {fmtUzs(currentCalc.periodTotalPrice)} <span className="text-xs font-bold">so‘m</span>
+                      </p>
+                      {currentCycle === 'annual' && (
+                        <p className="text-[11px] text-slate-400 tabular-nums">
+                          Oyiga: {fmtUzs(currentCalc.totalPrice)} so‘m × 12 oy
+                        </p>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* To'lov tafsiloti (Cloupard S3, AI, Avto-eslatma, Texniklar) */}
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                    <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 space-y-2 text-xs">
+                      <h3 className="font-bold text-slate-800 dark:text-white mb-1">To‘lov tarkibi (oylik hisob)</h3>
+                      <div className="flex justify-between">
+                        <span className="text-slate-500">Asosiy tarif ({currentCalc.planTier})</span>
+                        <span className="font-bold tabular-nums">{fmtUzs(currentCalc.basePrice)} so‘m</span>
+                      </div>
+                      <div className="flex justify-between">
+                        <span className="text-slate-500">
+                          Cloupard S3 ({currentCalc.totalCloudGb} GB
+                          {currentCalc.includedCloudGb > 0
+                            ? ` · ${currentCalc.includedCloudGb} GB tarif ichida`
+                            : ' · tarifda 0 GB'}
+                          )
+                        </span>
+                        <span className="font-bold tabular-nums">
+                          {currentCalc.cloudAddonPrice > 0
+                            ? `+${fmtUzs(currentCalc.cloudAddonPrice)} so‘m`
+                            : currentCalc.totalCloudGb > 0
+                              ? 'Tarif ichida (0 so‘m)'
+                              : 'Olinmagan (0 so‘m)'}
+                        </span>
+                      </div>
+                      <div className="flex justify-between">
+                        <span className="text-slate-500">
+                          AI Administrator ({isModuleEnabled(user, 'ai_agent') ? 'Faol' : 'Yopiq'})
+                        </span>
+                        <span className="font-bold tabular-nums">
+                          {currentCalc.aiAgentAddonPrice > 0
+                            ? `+${fmtUzs(currentCalc.aiAgentAddonPrice)} so‘m`
+                            : isModuleEnabled(user, 'ai_agent')
+                              ? 'Tarif ichida'
+                              : '0 so‘m'}
+                        </span>
+                      </div>
+                      <div className="flex justify-between">
+                        <span className="text-slate-500">
+                          Avto-eslatma ({isModuleEnabled(user, 'auto_reminders') ? 'Faol' : 'Yopiq'})
+                        </span>
+                        <span className="font-bold tabular-nums">
+                          {currentCalc.autoRemindersAddonPrice > 0
+                            ? `+${fmtUzs(currentCalc.autoRemindersAddonPrice)} so‘m`
+                            : isModuleEnabled(user, 'auto_reminders')
+                              ? 'Tarif ichida'
+                              : '0 so‘m'}
+                        </span>
+                      </div>
+                      <div className="flex justify-between">
+                        <span className="text-slate-500">
+                          Zubnoy texniklar ({user?.maxTechnicians === null ? 'Cheksiz' : `${user?.maxTechnicians ?? 0} ta`})
+                        </span>
+                        <span className="font-bold tabular-nums">
+                          {currentCalc.technicianPrice > 0
+                            ? `+${fmtUzs(currentCalc.technicianPrice)} so‘m`
+                            : currentTier === 'Pro' || currentTier === 'VIP'
+                              ? 'Tekin'
+                              : '0 so‘m'}
+                        </span>
+                      </div>
+                      {currentCalc.serverAddonPrice > 0 && (
+                        <div className="flex justify-between">
+                          <span className="text-slate-500">Qo‘shimcha Server SSD (+{currentCalc.extraServerGb} GB)</span>
+                          <span className="font-bold tabular-nums">+{fmtUzs(currentCalc.serverAddonPrice)} so‘m</span>
+                        </div>
+                      )}
+                      <div className="pt-2 border-t border-slate-200 dark:border-slate-700 flex justify-between font-black text-sm">
+                        <span>Jami oylik</span>
+                        <span className="text-emerald-600 dark:text-emerald-400 tabular-nums">{fmtUzs(currentCalc.totalPrice)} so‘m</span>
+                      </div>
+                    </div>
+
+                    {/* Limitlar & Nima ish qilinmoqda */}
+                    <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 space-y-2 text-xs">
+                      <h3 className="font-bold text-slate-800 dark:text-white mb-1">Limitlar va Xotira</h3>
+                      <div className="flex justify-between">
+                        <span className="text-slate-500">Doktorlar limiti</span>
+                        <span className="font-bold">
+                          {user?.maxDoctors === null || user?.maxDoctors === 0 ? 'Cheksiz' : `${user?.maxDoctors ?? currentPreset.max_doctors} ta`}
+                        </span>
+                      </div>
+                      <div className="flex justify-between">
+                        <span className="text-slate-500">Filiallar limiti</span>
+                        <span className="font-bold">
+                          {user?.maxBranches === null || user?.maxBranches === 0 ? 'Cheksiz' : `${user?.maxBranches ?? currentPreset.max_branches} ta`}
+                        </span>
+                      </div>
+                      <div className="flex justify-between">
+                        <span className="text-slate-500">Bemor bazasi ko‘rinishi</span>
+                        <span className="font-bold">
+                          {user?.patientSharingMode === 'shared'
+                            ? 'Umumiy (barcha doktor/filial)'
+                            : user?.patientSharingMode === 'branch'
+                              ? 'Filial bo‘yicha'
+                              : 'Alohida (faqat o‘z bemorlari)'}
+                        </span>
+                      </div>
+                      <div className="flex justify-between">
+                        <span className="text-slate-500">Cloupard S3 band / kvota</span>
+                        <span className="font-bold tabular-nums">
+                          {storageDetail
+                            ? `${storageDetail.cloud.used_gb} / ${storageDetail.cloud.quota_gb} GB (${storageDetail.cloud.usage_percent}%)`
+                            : `${currentCalc.totalCloudGb} GB`}
+                        </span>
+                      </div>
+                      <div className="flex justify-between">
+                        <span className="text-slate-500">Server SSD band / kvota</span>
+                        <span className="font-bold tabular-nums">
+                          {storageDetail
+                            ? `${storageDetail.server.used_gb} / ${storageDetail.server.quota_gb} GB (${storageDetail.server.usage_percent}%)`
+                            : `${user?.serverStorageQuotaGb ?? currentPreset.server_storage_quota_gb} GB`}
+                        </span>
+                      </div>
+                      <div className="pt-2 border-t border-slate-200 dark:border-slate-700 flex items-center justify-between text-[11px]">
+                        <span className="text-slate-500">Obuna uzaytirish / menejer:</span>
+                        <a href={`tel:${phone.replace(/\s+/g, '')}`} className="font-bold text-blue-600 dark:text-sky-400 hover:underline">
+                          {phone}
+                        </a>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Modullar ro'yxati: Ochiq vs Yopiq */}
+                  <div>
+                    <h3 className="text-xs font-bold uppercase tracking-wider text-slate-500 mb-2.5">
+                      Tarifingizda faol va yopiq modullar
+                    </h3>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+                      {CLINIC_MODULES.map((m) => {
+                        const open = isModuleEnabled(user, m.key);
+                        return (
+                          <div
+                            key={m.key}
+                            className={`p-2.5 rounded-xl border text-xs flex items-center justify-between gap-2 ${
+                              open
+                                ? 'bg-emerald-50/50 dark:bg-emerald-950/20 border-emerald-200 dark:border-emerald-900/50'
+                                : 'bg-slate-50 dark:bg-slate-800/40 border-slate-200 dark:border-slate-800 opacity-75'
+                            }`}
+                          >
+                            <span className="font-semibold text-slate-800 dark:text-slate-200 truncate">{m.label}</span>
+                            {open ? (
+                              <span className="text-[10px] font-bold text-emerald-700 dark:text-emerald-400 shrink-0">✓ Ochiq</span>
+                            ) : (
+                              <span className="text-[10px] font-bold text-amber-700 dark:text-amber-400 shrink-0 inline-flex items-center gap-0.5">
+                                <Lock className="w-3 h-3" /> {m.requiredPlan || 'Pro'}
+                              </span>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                </div>
+
+                {/* 2. AI, Cloupard va Add-on narx kalkulyatori */}
+                <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-xs p-6 space-y-5">
+                  <div className="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-slate-100 dark:border-slate-800">
+                    <div>
+                      <h2 className="text-base font-black text-slate-900 dark:text-white flex items-center gap-2">
+                        <Sparkles className="w-5 h-5 text-purple-600" />
+                        Tarif va Add-on Kalkulyatori (Start / Standard / Pro da qo‘shsa qancha bo‘ladi?)
+                      </h2>
+                      <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                        Hatto <b>Start</b> yoki <b>Solo</b> tarifida turib ham AI Administrator, Avto-eslatma, Cloupard S3 yoki Zubnoy texnik qo‘shilsa narxi qancha bo‘lishini hisoblab ko‘ring
+                      </p>
+                    </div>
+                    <div className="inline-flex rounded-xl bg-slate-100 dark:bg-slate-800 p-1">
+                      <button
+                        type="button"
+                        onClick={() => setSimCycle('monthly')}
+                        className={`px-3 py-1.5 rounded-lg text-xs font-bold transition ${
+                          simCycle === 'monthly' ? 'bg-white dark:bg-slate-900 shadow-xs text-blue-600' : 'text-slate-500'
+                        }`}
+                      >
+                        Oylik
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setSimCycle('annual')}
+                        className={`px-3 py-1.5 rounded-lg text-xs font-bold transition ${
+                          simCycle === 'annual' ? 'bg-white dark:bg-slate-900 shadow-xs text-blue-600' : 'text-slate-500'
+                        }`}
+                      >
+                        Yillik (12 oy)
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Tarif tanlash */}
+                  <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
+                    {PLAN_ORDER.map((tier) => {
+                      const p = TARIF_PRESETS[tier];
+                      const active = simPlan === tier;
+                      return (
+                        <button
+                          key={tier}
+                          type="button"
+                          onClick={() => {
+                            setSimPlan(tier);
+                            setSimAutoRem(Boolean(p.enabled_modules.auto_reminders));
+                            setSimAiAgent(Boolean(p.enabled_modules.ai_agent));
+                          }}
+                          className={`text-left p-3 rounded-xl border transition ${
+                            active
+                              ? 'border-blue-600 bg-blue-50/70 dark:bg-blue-950/30 ring-2 ring-blue-500/20'
+                              : 'border-slate-200 dark:border-slate-700 hover:border-blue-300'
+                          }`}
+                        >
+                          <div className="font-bold text-xs">{p.label}</div>
+                          <div className="text-xs font-black text-blue-600 dark:text-sky-400 tabular-nums mt-0.5">
+                            {p.priceLabel}
+                          </div>
+                          <div className="text-[10px] text-slate-400 mt-0.5">
+                            {p.cloud_storage_quota_gb > 0 ? `Cloupard ${p.cloud_storage_quota_gb} GB` : 'Cloupard 0 GB'}
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  {/* Qo'shimchalar: AI, Avto-eslatma, Cloupard S3, Texnik */}
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                    <label className="flex items-start gap-2.5 p-3.5 rounded-xl border border-slate-200 dark:border-slate-700 cursor-pointer hover:border-purple-400">
+                      <input
+                        type="checkbox"
+                        checked={simAiAgent}
+                        onChange={(e) => setSimAiAgent(e.target.checked)}
+                        className="w-4 h-4 accent-purple-600 mt-0.5"
+                      />
+                      <div>
+                        <div className="font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
+                          <span>🤖 AI Administrator</span>
+                          <span className="text-[10px] px-1.5 py-0.5 rounded bg-purple-100 text-purple-700 dark:bg-purple-950 dark:text-purple-300">
+                            {simPreset.enabled_modules.ai_agent ? 'Tarif ichida (Tekin)' : '+700 000 so‘m/oy'}
+                          </span>
+                        </div>
+                        <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                          Qanday ochiladi: Pro va VIP tariflarda avtomatik ochiq; Solo/Start/Standard tariflarida qo‘shimcha pullik modul (+700k/oy) sifatida SuperAdmin orqali yoqiladi va Telegram’da avto-zapis qiladi.
+                        </p>
+                      </div>
+                    </label>
+
+                    <label className="flex items-start gap-2.5 p-3.5 rounded-xl border border-slate-200 dark:border-slate-700 cursor-pointer hover:border-blue-400">
+                      <input
+                        type="checkbox"
+                        checked={simAutoRem}
+                        onChange={(e) => setSimAutoRem(e.target.checked)}
+                        className="w-4 h-4 accent-blue-600 mt-0.5"
+                      />
+                      <div>
+                        <div className="font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
+                          <span>🔔 Avto-eslatmalar</span>
+                          <span className="text-[10px] px-1.5 py-0.5 rounded bg-blue-100 text-blue-700 dark:bg-blue-950 dark:text-sky-300">
+                            {simPreset.enabled_modules.auto_reminders ? 'Tarif ichida (Tekin)' : '+300 000 so‘m/oy'}
+                          </span>
+                        </div>
+                        <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                          Standard, Pro va VIP da bepul; Solo/Start tariflarida qo‘shimcha +300 000 so‘m/oy evaziga yoqish mumkin.
+                        </p>
+                      </div>
+                    </label>
+
+                    <div className="p-3.5 rounded-xl border border-slate-200 dark:border-slate-700 space-y-1.5">
+                      <label className="font-bold text-slate-900 dark:text-white block">
+                        ☁️ Qo‘shimcha Cloupard S3 (+50 000 so‘m / 100 GB)
+                      </label>
+                      <select
+                        value={simExtraCloudGb}
+                        onChange={(e) => setSimExtraCloudGb(Number(e.target.value))}
+                        className="w-full p-2 rounded-lg bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700"
+                      >
+                        {[0, 100, 200, 300, 500, 1000].map((g) => (
+                          <option key={g} value={g}>
+                            {g === 0
+                              ? `Faqat tarifdagi (${simPreset.cloud_storage_quota_gb} GB)`
+                              : `+${g} GB qo‘shimcha (+${fmtUzs(Math.ceil(g / 100) * 50000)} so‘m/oy)`}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <div className="p-3.5 rounded-xl border border-slate-200 dark:border-slate-700 space-y-1.5">
+                      <label className="font-bold text-slate-900 dark:text-white block">
+                        🔧 Zubnoy texniklar ({simPlan === 'Pro' || simPlan === 'VIP' ? 'Tekin / Cheksiz' : '+100 000 so‘m / texnik'})
+                      </label>
+                      {simPlan === 'Pro' || simPlan === 'VIP' ? (
+                        <div className="text-[11px] font-semibold text-emerald-600 pt-1">
+                          {simPlan} tarifida cheksiz texnik ulash bepul
+                        </div>
+                      ) : (
+                        <select
+                          value={simTechs}
+                          onChange={(e) => setSimTechs(Number(e.target.value))}
+                          className="w-full p-2 rounded-lg bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700"
+                        >
+                          {[0, 1, 2, 3, 5].map((n) => (
+                            <option key={n} value={n}>
+                              {n === 0 ? '0 ta texnik' : `${n} ta texnik (+${fmtUzs(n * 100000)} so‘m/oy)`}
+                            </option>
+                          ))}
+                        </select>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Natija */}
+                  <div className="p-4 rounded-xl bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800/60 flex flex-wrap items-center justify-between gap-4">
+                    <div className="space-y-0.5 text-xs text-slate-700 dark:text-slate-200">
+                      <div className="font-bold">
+                        Tanlangan konfiguratsiya: {simPreset.label} · {simCycle === 'annual' ? 'Yillik' : 'Oylik'} · Cloupard {simCalc.totalCloudGb} GB
+                      </div>
+                      <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                        Asosiy: {fmtUzs(simCalc.basePrice)}
+                        {simCalc.aiAgentAddonPrice > 0 ? ` + AI: ${fmtUzs(simCalc.aiAgentAddonPrice)}` : ''}
+                        {simCalc.autoRemindersAddonPrice > 0 ? ` + Eslatma: ${fmtUzs(simCalc.autoRemindersAddonPrice)}` : ''}
+                        {simCalc.cloudAddonPrice > 0 ? ` + Cloupard: ${fmtUzs(simCalc.cloudAddonPrice)}` : ''}
+                        {simCalc.technicianPrice > 0 ? ` + Texnik: ${fmtUzs(simCalc.technicianPrice)}` : ''}
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-4">
+                      <div className="text-right">
+                        <div className="text-lg font-black text-emerald-700 dark:text-emerald-400 tabular-nums">
+                          {fmtUzs(simCalc.periodTotalPrice)} so‘m
+                        </div>
+                        <div className="text-[10px] text-slate-500">
+                          {simCycle === 'annual' ? `${fmtUzs(simCalc.totalPrice)} so‘m/oy × 12 oy` : `Yillik: ${fmtUzs(simCalc.annualPrice)} so‘m`}
+                        </div>
+                      </div>
+                      <a
+                        href={`tel:${phone.replace(/\s+/g, '')}`}
+                        className="px-4 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold shadow-xs transition shrink-0"
+                      >
+                        Ulatish ({phone})
+                      </a>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            );
+          })()}
+
           {activeSection === 'profile' && (
             <div className="space-y-6 max-w-3xl">
               {/* KARTA 1: Direktor shaxsiy ma'lumotlari */}
@@ -1334,11 +1847,15 @@ export default function SettingsPage() {
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               {platforms.map((p) => {
                 const isWa = p.key === 'whatsapp';
+                const isTg = p.key === 'telegram';
+                const isLockedChannel =
+                  (isTg && !isModuleEnabled(user, 'telegram')) ||
+                  (isWa && !isModuleEnabled(user, 'whatsapp'));
                 const c = conn[p.key];
                 const connected = isWa ? waConnected : c.connected;
                 const Icon = p.icon;
                 return (
-                  <div key={p.key} className={`rounded-2xl border p-4 ${p.ring} ${isWa ? 'opacity-70' : ''}`}>
+                  <div key={p.key} className={`rounded-2xl border p-4 ${p.ring} ${isWa || isLockedChannel ? 'opacity-75' : ''}`}>
                     <div className="flex items-center justify-between">
                       <div className="flex items-center gap-2.5">
                         <div className="w-10 h-10 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 flex items-center justify-center">
@@ -1346,7 +1863,11 @@ export default function SettingsPage() {
                         </div>
                         <div>
                           <p className="font-bold text-sm">{p.label}</p>
-                          {isWa ? (
+                          {isLockedChannel ? (
+                            <span className="inline-flex items-center gap-1 text-[11px] font-bold text-amber-600">
+                              <Lock className="w-3 h-3" /> {isWa ? 'Pro tarifidan ochiladi' : 'Standard tarifidan ochiladi'}
+                            </span>
+                          ) : isWa ? (
                             <span className="inline-flex items-center gap-1 text-[11px] font-bold text-amber-600">🚧 {tr('settings2.inDevelopment')}</span>
                           ) : connected ? (
                             <span className="inline-flex items-center gap-1 text-[11px] font-bold text-emerald-600">
@@ -1357,10 +1878,17 @@ export default function SettingsPage() {
                           )}
                         </div>
                       </div>
-                      {!isWa && connected && <CheckCircle2 className="w-5 h-5 text-emerald-500" />}
+                      {!isLockedChannel && !isWa && connected && <CheckCircle2 className="w-5 h-5 text-emerald-500" />}
                     </div>
 
-                    {isWa ? (
+                    {isLockedChannel ? (
+                      <div className="mt-3">
+                        <button disabled className="w-full px-3 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-500 text-xs font-bold cursor-not-allowed flex items-center justify-center gap-1.5">
+                          <Lock className="w-3.5 h-3.5" />
+                          <span>Tarifingizda yopiq</span>
+                        </button>
+                      </div>
+                    ) : isWa ? (
                       // ── WhatsApp — hozircha ishlab chiqilmoqda ──
                       <div className="mt-3">
                         <button disabled className="w-full px-3 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-400 text-xs font-bold cursor-not-allowed">
@@ -1589,7 +2117,15 @@ export default function SettingsPage() {
           )}
 
           {/* ══ AVTO-ESLATMA bo'limi ══ */}
-          {activeSection === 'reminders' && remCfg && (
+          {activeSection === 'reminders' && !isModuleEnabled(user, 'auto_reminders') && (
+            <TariffLockCard
+              title="Avto-eslatma va AI Administrator yopiq"
+              description="Avtomatik Telegram/SMS eslatmalar Standard tarifidan, AI Administrator esa Pro tarifidan boshlab ochiladi."
+              requiredPlan="Standard / Pro"
+              currentPlan={user?.planTier}
+            />
+          )}
+          {activeSection === 'reminders' && isModuleEnabled(user, 'auto_reminders') && remCfg && (
           <div className="space-y-6">
             <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-2xs p-6 space-y-5">
               <div className="flex items-center gap-2 pb-3 border-b border-slate-100 dark:border-slate-800">
@@ -2125,7 +2661,18 @@ export default function SettingsPage() {
           )}
 
           {/* ══════════════ 3.5. FILIALLAR (BRANCHES) ══════════════ */}
-          {activeSection === 'branches' && (
+          {activeSection === 'branches' && (() => {
+            const activeBranchesCount = branches.filter(b => b.is_active !== false).length;
+            const maxBranches = user?.maxBranches;
+            const unlimitedBranches = maxBranches === null || maxBranches === 0 || maxBranches === undefined;
+            const canCreateBranch =
+              isModuleEnabled(user, 'branches_create') &&
+              (unlimitedBranches || activeBranchesCount < Number(maxBranches));
+            const planNorm = normalizePlanTier(user?.planTier);
+            const canToggleSharing =
+              (planNorm === 'Pro' || planNorm === 'VIP') && user?.role === 'director';
+            const sharingMode = user?.patientSharingMode || (planNorm === 'Pro' || planNorm === 'VIP' ? 'shared' : 'isolated');
+            return (
             <div className="space-y-6 animate-in fade-in">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 bg-white dark:bg-slate-900 p-5 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-xs">
                 <div>
@@ -2133,7 +2680,7 @@ export default function SettingsPage() {
                     <Building2 className="w-5 h-5 text-blue-600" />
                     <span>{tr('settings2.branchManagement')}</span>
                     <span className="px-2 py-0.5 rounded-full text-xs bg-blue-100 dark:bg-blue-950 text-blue-700 dark:text-sky-300 font-bold">
-                      {branches.length} {tr('settings2.branches2')}
+                      {activeBranchesCount} / {unlimitedBranches ? 'Cheksiz' : maxBranches}
                     </span>
                   </h2>
                   <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
@@ -2141,14 +2688,86 @@ export default function SettingsPage() {
                   </p>
                 </div>
 
-                <button
-                  type="button"
-                  onClick={handleOpenAddBranch}
-                  className="inline-flex items-center gap-2 px-4 py-2.5 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs sm:text-sm font-bold shadow-md shadow-blue-500/20 transition active:scale-95 cursor-pointer"
-                >
-                  <Plus className="w-4 h-4" />
-                  <span>{tr('settings2.addBranch')}</span>
-                </button>
+                {canCreateBranch ? (
+                  <button
+                    type="button"
+                    onClick={handleOpenAddBranch}
+                    className="inline-flex items-center gap-2 px-4 py-2.5 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs sm:text-sm font-bold shadow-md shadow-blue-500/20 transition active:scale-95 cursor-pointer"
+                  >
+                    <Plus className="w-4 h-4" />
+                    <span>{tr('settings2.addBranch')}</span>
+                  </button>
+                ) : (
+                  <div className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-amber-800 dark:text-amber-200 text-xs font-semibold">
+                    <Lock className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                    <span>
+                      {!isModuleEnabled(user, 'branches_create')
+                        ? 'Yangi filial yaratish Pro tarifidan ochiladi'
+                        : `Filiallar limiti to‘ldi (${activeBranchesCount}/${maxBranches})`}
+                    </span>
+                  </div>
+                )}
+              </div>
+
+              {/* Bemor bazasi ko'rinishi rejimi (Pro/VIP uchun shared <-> branch) */}
+              <div className="bg-white dark:bg-slate-900 p-5 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-xs space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h3 className="text-sm font-black text-slate-900 dark:text-white">
+                      Bemor bazasi ko‘rinishi rejimi
+                    </h3>
+                    <p className="text-xs text-slate-500 dark:text-slate-400">
+                      {planNorm === 'Pro' || planNorm === 'VIP'
+                        ? 'Pro va VIP tariflarida bemorlar klinika bo‘yicha umumiy yoki har bir filialda alohida ko‘rinishi mumkin.'
+                        : `${user?.planTier || 'Start'} tarifida bemorlar har bir shifokor kesimida alohida (isolated) saqlanadi.`}
+                    </p>
+                  </div>
+                  <span className="px-2.5 py-1 rounded-lg text-[11px] font-bold bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200">
+                    {sharingMode === 'shared'
+                      ? 'Umumiy (Shared)'
+                      : sharingMode === 'branch'
+                        ? 'Filial bo‘yicha (Branch)'
+                        : 'Doktor alohida (Isolated)'}
+                  </span>
+                </div>
+
+                {canToggleSharing && (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1">
+                    <button
+                      type="button"
+                      disabled={sharingSaving}
+                      onClick={() => handleChangeSharingMode('shared')}
+                      className={`text-left p-3 rounded-xl border transition ${
+                        sharingMode === 'shared'
+                          ? 'border-blue-500 bg-blue-50/70 dark:bg-blue-950/30 text-blue-900 dark:text-white'
+                          : 'border-slate-200 dark:border-slate-700 hover:border-blue-300'
+                      }`}
+                    >
+                      <div className="text-xs font-bold">Barcha filiallarda umumiy</div>
+                      <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                        Bemor bitta filialda kiritilsa, boshqa filiallar ham ko‘ra oladi
+                      </div>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={sharingSaving}
+                      onClick={() => handleChangeSharingMode('branch')}
+                      className={`text-left p-3 rounded-xl border transition ${
+                        sharingMode === 'branch'
+                          ? 'border-blue-500 bg-blue-50/70 dark:bg-blue-950/30 text-blue-900 dark:text-white'
+                          : 'border-slate-200 dark:border-slate-700 hover:border-blue-300'
+                      }`}
+                    >
+                      <div className="text-xs font-bold">Har bir filial alohida</div>
+                      <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                        Har bir filial xodimlari faqat o‘z filialidagi bemor va qabullarni ko‘radi
+                      </div>
+                    </button>
+                  </div>
+                )}
+                {sharingFeedback && (
+                  <p className="text-xs font-semibold text-emerald-600 dark:text-emerald-400">{sharingFeedback}</p>
+                )}
               </div>
 
               {/* Branches Grid or Empty State */}
@@ -2161,14 +2780,16 @@ export default function SettingsPage() {
                   <p className="text-xs text-slate-400 max-w-md mx-auto mt-1 mb-5">
                     {tr('settings2.addYourFirstBranchToManage')}
                   </p>
-                  <button
-                    type="button"
-                    onClick={handleOpenAddBranch}
-                    className="inline-flex items-center gap-2 px-4 py-2.5 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs sm:text-sm font-bold shadow-md shadow-blue-500/20 transition active:scale-95 cursor-pointer"
-                  >
-                    <Plus className="w-4 h-4" />
-                    <span>{tr('settings2.addBranch')}</span>
-                  </button>
+                  {canCreateBranch && (
+                    <button
+                      type="button"
+                      onClick={handleOpenAddBranch}
+                      className="inline-flex items-center gap-2 px-4 py-2.5 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs sm:text-sm font-bold shadow-md shadow-blue-500/20 transition active:scale-95 cursor-pointer"
+                    >
+                      <Plus className="w-4 h-4" />
+                      <span>{tr('settings2.addBranch')}</span>
+                    </button>
+                  )}
                 </div>
               ) : (
               <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
@@ -2290,10 +2911,19 @@ export default function SettingsPage() {
               </div>
               )}
             </div>
-          )}
+          );
+          })()}
 
           {/* ══════════════ 4. ISH O‘RINLARI (KRESLOLAR) ══════════════ */}
-          {activeSection === 'chairs' && (
+          {activeSection === 'chairs' && !isModuleEnabled(user, 'chairs') && (
+            <TariffLockCard
+              title="Kreslolar jadvali yopiq"
+              description="Kabinet va kreslolar boshqaruvi Start tarifidan boshlab ochiladi."
+              requiredPlan="Start"
+              currentPlan={user?.planTier}
+            />
+          )}
+          {activeSection === 'chairs' && isModuleEnabled(user, 'chairs') && (
             <div className="space-y-6 animate-in fade-in">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 bg-white dark:bg-slate-900 p-5 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-xs">
                 <div>

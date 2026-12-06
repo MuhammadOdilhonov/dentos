@@ -214,6 +214,9 @@ class EmployeeSerializer(TenantModelSerializer):
         fields = '__all__'
 
 class PatientSerializer(TenantModelSerializer):
+    branch_name = serializers.CharField(source='branch.name', read_only=True)
+    assigned_doctor_name = serializers.CharField(source='assigned_doctor.full_name', read_only=True)
+
     class Meta:
         model = Patient
         fields = '__all__'
@@ -338,6 +341,8 @@ def compute_storage_used_gb(clinic_id):
 
 class ClinicTenantSerializer(TenantModelSerializer):
     doctors_count = serializers.SerializerMethodField()
+    branches_count = serializers.SerializerMethodField()
+    role_counts = serializers.SerializerMethodField()
     patients_count = serializers.SerializerMethodField()
     dentos_patients_count = serializers.SerializerMethodField()
     excel_patients_count = serializers.SerializerMethodField()
@@ -347,13 +352,27 @@ class ClinicTenantSerializer(TenantModelSerializer):
     cloud_warning = serializers.SerializerMethodField()
     server_warning = serializers.SerializerMethodField()
     storage_detail = serializers.SerializerMethodField()
+    days_remaining = serializers.SerializerMethodField()
 
     class Meta:
         model = ClinicTenant
         fields = '__all__'
 
+    def get_days_remaining(self, obj):
+        from .tariffs import calculate_days_remaining
+        return calculate_days_remaining(obj)
+
     def get_doctors_count(self, obj):
-        return Employee.objects.filter(role='doctor', clinic_id=obj.id).count()
+        return Employee.objects.filter(role='doctor', clinic_id=obj.id, is_active=True).count()
+
+    def get_branches_count(self, obj):
+        return Branch.objects.filter(clinic_id=obj.id, is_active=True).count()
+
+    def get_role_counts(self, obj):
+        counts = {}
+        for r in Employee.objects.filter(clinic_id=obj.id, is_active=True).values_list('role', flat=True):
+            counts[r] = counts.get(r, 0) + 1
+        return counts
 
     def get_patients_count(self, obj):
         return Patient.objects.filter(clinic_id=obj.id).count()

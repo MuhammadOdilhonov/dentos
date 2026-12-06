@@ -34,9 +34,10 @@ import {
   Plus
 } from 'lucide-react';
 import { useAuth } from '../../lib/auth';
+import { isModuleEnabled } from '../../lib/modules';
 
 export default function PulsePage() {
-  const { user } = useAuth();
+  const { user, isInitialized } = useAuth();
   const { t, tr } = useI18n();
   const { currentBranchId, currentBranch, branches, selectBranch } = useBranch();
 
@@ -56,12 +57,14 @@ export default function PulsePage() {
   }, []);
 
   const loadPulseData = useCallback(async () => {
+    if (!isInitialized) return;
     try {
+      const canReports = isModuleEnabled(user, 'reports');
       const [apts, emps, wp, txs] = await Promise.all([
         clinicApi.getAppointments(),
         clinicApi.getEmployees(),
         clinicApi.getWorkplaces(),
-        clinicApi.getTransactions()
+        canReports ? clinicApi.getTransactions() : Promise.resolve([])
       ]);
       setAppointments(apts || []);
       setEmployees(emps || []);
@@ -73,7 +76,7 @@ export default function PulsePage() {
       setIsLoading(false);
       setIsRefreshing(false);
     }
-  }, []);
+  }, [isInitialized, user]);
 
   // Initial fetch + real-time sync on changes
   useEffect(() => {

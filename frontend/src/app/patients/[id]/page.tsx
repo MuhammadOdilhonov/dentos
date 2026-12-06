@@ -40,6 +40,8 @@ import { dentalMediaStore } from '../../../lib/dentalMediaStore';
 import { getLocalizedPlanTitle, getLocalizedVariantName, getLocalizedStageTitle } from '../../../lib/treatmentPlanHelpers';
 import { useI18n } from '../../../lib/i18n';
 import { useAuth } from '../../../lib/auth';
+import { isModuleEnabled } from '../../../lib/modules';
+import TariffLockCard from '../../../components/TariffLockCard';
 import { useBranch } from '../../../lib/branchContext';
 import {
   Printer,
@@ -147,7 +149,7 @@ interface TreatmentItem {
 interface PaymentInvoice {
   id: number;
   date: string;
-  status: 'Оплачен' | 'Отменен';
+  status: 'Оплачен' | 'Долг' | 'Отменен';
   paid: number;
   total: number;
   method?: string;
@@ -219,11 +221,12 @@ const CURRENT_OPERATOR = 'Мухаммад Одилхонов';
 
 export default function PatientDetailPage() {
   const { t, language, tk, tr } = useI18n();
-  const { user } = useAuth();
+  const { user, isInitialized } = useAuth();
   const { currentBranch, currentBranchId, branches } = useBranch();
   const isAdmin = user?.role === 'admin';
   const isDirector = user?.role === 'director' || user?.role === 'superadmin' || user?.role === 'deputy_director';
   const canReversePayment = ['kassa', 'deputy_director', 'director', 'superadmin'].includes(user?.role || '');
+  const canDeletePayment = user?.role === 'director' || user?.role === 'superadmin';
   const formatSpaceNumber = (val: string | number): string => {
     const digits = String(val ?? '').replace(/\D/g, '');
     if (!digits) return '';
@@ -687,6 +690,10 @@ export default function PatientDetailPage() {
   };
 
   const loadPatientTasks = async (pId: number) => {
+    if (!isModuleEnabled(user, 'tasks')) {
+      setPatientTasks([]);
+      return;
+    }
     try {
       const allTasks = await clinicApi.getTasks();
       const pTasks = allTasks.filter((t) => t.patient === pId);
@@ -1040,7 +1047,7 @@ export default function PatientDetailPage() {
 
   // Telegram sub-view ochilganda bemor bilan REAL yozishmani avtomatik qidiradi
   useEffect(() => {
-    if (activeTab === 'Связь' && commsFilter === 'telegram' && patient) {
+    if (activeTab === 'Связь' && commsFilter === 'telegram' && patient && isModuleEnabled(user, 'telegram')) {
       loadTgChat();
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -1063,11 +1070,13 @@ export default function PatientDetailPage() {
   useEffect(() => {
     if (activeTab === 'Связь') {
       setSocialTgConnected(!!clinicApi.getSocialConnections().telegram.connected);
-      clinicApi.telegramStatus().then((st) => {
-        if (st && typeof st.connected === 'boolean') {
-          setSocialTgConnected(st.connected);
-        }
-      });
+      if (isModuleEnabled(user, 'telegram')) {
+        clinicApi.telegramStatus().then((st) => {
+          if (st && typeof st.connected === 'boolean') {
+            setSocialTgConnected(st.connected);
+          }
+        });
+      }
       setMsgTemplates(clinicApi.getMessageTemplates());
     }
   }, [activeTab, commsFilter]);
@@ -1713,6 +1722,7 @@ export default function PatientDetailPage() {
   const [msgBody, setMsgBody] = useState('');
 
   useEffect(() => {
+    if (!isInitialized) return;
     // Yangi bemor yuklanayotganda saqlashni O'CHIRAMIZ — hydration setState'lari
     // (va eski bemordan yangisiga o'tish) yozuv keltirib chiqarmasin.
     dataLoadedRef.current = false;
@@ -1742,7 +1752,7 @@ export default function PatientDetailPage() {
       const [emps, apts, labs] = await Promise.all([
         clinicApi.getEmployees(),
         clinicApi.getAppointments(),
-        clinicApi.getLabOrders()
+        isModuleEnabled(user, 'lab') ? clinicApi.getLabOrders() : Promise.resolve([])
       ]);
       if (cancelled) return; // B ga o'tilgan — A ning qolgan ma'lumotini yozmaymiz
       // This patient's real lab orders (Лаборатория tab) + o'chirish overlay'i (Удалён holati saqlanadi)
@@ -1888,7 +1898,7 @@ export default function PatientDetailPage() {
     }
     loadPatient().catch(error => window.dispatchEvent(new CustomEvent('dentos-save-state', { detail: { error: String(error) } })));
     return () => { cancelled = true; };
-  }, [patientId]);
+  }, [patientId, isInitialized, user?.clinicId]);
 
   // --- Записи tab: real appointment stats + filtered list -----------------
   const nowTs = Date.now();
@@ -2254,7 +2264,7 @@ export default function PatientDetailPage() {
     date: inv.date,
     total: inv.total,
     paid: inv.paid,
-    st: (inv.status === 'Отменен' ? 'cancelled' : 'paid') as PayRow['st'],
+    st: (inv.status === 'Отменен' ? 'cancelled' : inv.status === 'Долг' ? ((inv.paid || 0) > 0 ? 'partial' : 'unpaid') : 'paid') as PayRow['st'],
     kind: 'payment' as const,
     method: inv.method || 'Наличные',
     operator: inv.operator || CURRENT_OPERATOR,
@@ -2852,10 +2862,10 @@ export default function PatientDetailPage() {
     const target: 'debt' | 'balance' = curBal < 0 ? 'debt' : 'balance';
     // Chegirma FAQAT qarzga tegishli (qarzni kamaytiradi). Balansga to'lovda chegirma yo'q.
     const discount = target === 'debt' ? Math.max(0, Math.round(parseSpaceNumber(newPaymentDiscount))) : 0;
-    // Chegirma ham qarzni kamaytiradi (kechiriladi) → balansga amount + discount qo'shiladi.
-    // Masalan: qarz 500000, to'lov 300000 → balans -200000 (qarz 200000 qoladi).
-    // Agar to'lov + chegirma qarzdan ko'p bo'lsa — ortig'i balansga (+) o'tadi.
-    const balanceDelta = amount + discount;
+    // Chegirma faqat qolgan qarzni kechiradi — HECH QACHON bemor hisobiga ortiqcha (+) pul bo'lib qo'shilmaydi!
+    const debtAfterCash = target === 'debt' ? Math.max(0, -curBal - amount) : 0;
+    const effectiveDiscount = Math.min(discount, debtAfterCash);
+    const balanceDelta = amount + effectiveDiscount;
     const isPriorPayment = newPaymentMethod === 'Oldin olingan';
     let desc =
       target === 'debt'
@@ -2950,6 +2960,10 @@ export default function PatientDetailPage() {
     try {
       const origin = getPaymentOrigin(orig);
       const pId = patient.id;
+      const cashRefundAmt =
+        orig.paid_amount !== undefined
+          ? Math.max(0, Number(orig.paid_amount) || 0)
+          : Math.max(0, (Number(orig.paid) || 0) - (Number(orig.balance_applied) || 0));
       let balanceDelta = 0;
 
       if (origin === 'karzinka') {
@@ -2976,9 +2990,18 @@ export default function PatientDetailPage() {
         if ((orig.balance_applied || 0) > 0) balanceDelta += orig.balance_applied || 0;
         if ((orig.debt_amount || 0) > 0) balanceDelta += orig.debt_amount || 0;
         if (orig.appointment_id) {
-          await clinicApi.updateAppointmentStatus(orig.appointment_id, 'waiting_bill').catch(() => {});
+          const apt = patientAppointments.find((a) => a.id === orig.appointment_id);
+          const revertedPaid = apt ? Math.max(0, (Number(apt.paid_amount) || 0) - cashRefundAmt) : 0;
+          await clinicApi.updateAppointment(orig.appointment_id, {
+            ...(apt ? { paid_amount: revertedPaid } : {}),
+            status: 'waiting_bill',
+          }).catch(() => {});
           setPatientAppointments((prev) =>
-            prev.map((a) => (a.id === orig.appointment_id ? { ...a, status: 'waiting_bill' } : a))
+            prev.map((a) =>
+              a.id === orig.appointment_id
+                ? { ...a, ...(apt ? { paid_amount: revertedPaid } : {}), status: 'waiting_bill' }
+                : a
+            )
           );
         }
       } else if (origin === 'karzinka_debt') {
@@ -2992,8 +3015,8 @@ export default function PatientDetailPage() {
         if (orig.appointment_id) {
           const apt = patientAppointments.find((a) => a.id === orig.appointment_id);
           if (apt) {
-            const revertedPaid = Math.max(0, (Number(apt.paid_amount) || 0) - orig.paid);
-            const revertedStatus = apt.status === 'completed' ? 'waiting_bill' : apt.status;
+            const revertedPaid = Math.max(0, (Number(apt.paid_amount) || 0) - cashRefundAmt);
+            const revertedStatus = (apt.status === 'completed' || apt.status === 'debt') ? 'waiting_bill' : apt.status;
             await clinicApi.updateAppointment(orig.appointment_id, {
               paid_amount: revertedPaid,
               status: revertedStatus as Appointment['status'],
@@ -3008,7 +3031,7 @@ export default function PatientDetailPage() {
           }
         }
         if ((orig.balance_applied || 0) > 0) balanceDelta += orig.balance_applied || 0;
-        balanceDelta -= orig.paid;
+        if ((orig.debt_amount || 0) > 0) balanceDelta += orig.debt_amount || 0;
       } else {
         // 'debt' | 'balance' | 'naryad'
         balanceDelta -= orig.paid + (orig.discount || 0);
@@ -3021,7 +3044,7 @@ export default function PatientDetailPage() {
         setImportedOfficialBalance(nextBal);
       }
 
-      if (!orig.is_prior_payment && orig.method !== 'Oldin olingan' && orig.paid > 0) {
+      if (!orig.is_prior_payment && orig.method !== 'Oldin olingan' && cashRefundAmt > 0) {
         const cashReg =
           orig.method === 'Карта' ? 'terminal' :
           orig.method === 'Перевод' ? 'bank_transfer' :
@@ -3030,7 +3053,7 @@ export default function PatientDetailPage() {
           patient: pId,
           patient_name: patient.full_name,
           branch: orig.branch_id ?? currentBranchId ?? undefined,
-          amount: orig.paid,
+          amount: cashRefundAmt,
           discount_amount: orig.discount || 0,
           type: 'expense',
           category: 'Возврат оплаты',
@@ -3065,6 +3088,26 @@ export default function PatientDetailPage() {
     } finally {
       setIsReversingPayment(false);
     }
+  };
+
+  // Faqat direktor uchun: noto'g'ri kiritilgan to'lovni butunlay o'chirish (qarzni qayta tiklamaydi)
+  const handleDeletePayment = async (row: PayRow) => {
+    if (!patient || !canDeletePayment) return;
+    const orig = invoices.find((i) => i.id === row.id);
+    if (!orig) return;
+    const msg =
+      language === 'ru'
+        ? 'Удалить эту оплату полностью? (Долг не восстанавливается — для возврата используйте «Возврат»)'
+        : language === 'en'
+        ? 'Delete this payment completely? (Does not restore debt — use Reverse for refunds)'
+        : 'Ushbu to‘lovni butunlay o‘chirmoqchimisiz? (Qarzni qayta tiklamaydi — qarzga qaytarish uchun «Qaytarish» tugmasidan foydalaning)';
+    if (!confirm(msg)) return;
+    if (orig.finance_tx_id) {
+      await clinicApi.deleteTransaction(orig.finance_tx_id).catch(() => {});
+    }
+    const nextInvoices = invoices.filter((i) => i.id !== orig.id);
+    setInvoices(nextInvoices);
+    clinicApi.savePatientPayments(patient.id, nextInvoices);
   };
 
   // Save handler for the full 32desk-style NaryadModal (cart of services)
@@ -3266,7 +3309,7 @@ export default function PatientDetailPage() {
 
   // Checkout finished (from the ActiveCheckoutModal) — record payment into Оплаты,
   // close active appointment in Zapis, add to treatments, clear the karzinka, then show the printed receipt.
-  const handleCheckoutComplete = (data: {
+  const handleCheckoutComplete = async (data: {
     isDebt: boolean;
     finalTotal: number;
     paymentMethod: string;
@@ -3281,22 +3324,62 @@ export default function PatientDetailPage() {
   }) => {
     const paymentDate = new Date().toLocaleDateString('ru-RU', { day: 'numeric', month: 'long' });
     const activeApt = patient ? patientAppointments.find((a) => a.status !== 'completed' && a.status !== 'cancelled') : undefined;
+    const opName = data.closedBy || user?.name || data.doctorName || CURRENT_OPERATOR;
+    const opRole = data.closedByRole || user?.role || '';
+    const realPaid = data.paidAmount ?? (data.isDebt ? 0 : data.finalTotal);
+    const desc = data.items.map((i) => `${i.name} (${i.quantity}x)`).join(', ');
+
+    let financeTxId: number | undefined;
+    if (patient && realPaid > 0) {
+      const splitRows = (data.payments || []).filter((p) => p.amount > 0);
+      const rowsToRecord = splitRows.length > 0 ? splitRows : [{ method: data.paymentMethod, amount: realPaid }];
+      for (const row of rowsToRecord) {
+        const mLower = (row.method || '').toLowerCase();
+        const cashReg =
+          mLower.includes('перевод') || mLower.includes('bank') ? 'bank_transfer' :
+          mLower.includes('click') || mLower.includes('payme') ? 'online' :
+          mLower.includes('карт') || mLower.includes('терминал') ? 'terminal' : 'cash';
+        try {
+          const createdTx = await clinicApi.createTransaction({
+            patient: patient.id,
+            patient_name: patient.full_name,
+            appointment: activeApt?.id,
+            branch: currentBranchId ?? undefined,
+            amount: row.amount,
+            type: 'income',
+            category: 'Оплата услуг',
+            payment_method: row.method || 'Наличные',
+            cash_register: cashReg,
+            operator_name: opName,
+            date: new Date().toISOString().replace('T', ' ').substring(0, 16),
+            notes: desc || 'Karzinka to‘lovi',
+          });
+          if (createdTx?.id && !financeTxId) financeTxId = createdTx.id;
+        } catch (err) {
+          console.warn('Checkout finance tx skipped:', err);
+        }
+      }
+    }
+
     const newInvoice: PaymentInvoice = {
       id: Date.now(),
       date: paymentDate,
-      status: data.isDebt ? 'Отменен' : 'Оплачен',
-      paid: data.isDebt ? 0 : data.finalTotal,
+      status: data.isDebt ? 'Долг' : 'Оплачен',
+      paid: realPaid,
       total: data.finalTotal,
       method: data.paymentMethod,
-      operator: data.closedBy || data.doctorName || '',
-      operator_role: data.closedByRole || '',
+      operator: opName,
+      operator_role: opRole,
       target: data.isDebt ? 'debt' : 'balance',
       source: 'karzinka',
       appointment_id: activeApt?.id,
       balance_applied: data.balanceApplied || 0,
       debt_amount: data.debtAmount || 0,
-      paid_amount: data.paidAmount ?? (data.isDebt ? 0 : data.finalTotal),
-      description: data.items.map((i) => `${i.name} (${i.quantity}x)`).join(', '),
+      paid_amount: realPaid,
+      finance_tx_id: financeTxId,
+      description: desc,
+      branch_id: currentBranchId ?? null,
+      branch_name: currentBranch?.name ?? null,
       // Urilgan naryad qatorlarini saqlaymiz — keyin schetda AYNAN shular ko'rsatiladi (soxta emas)
       items: data.items.map((it) => ({ name: it.name, doctor: it.doctor, quantity: it.quantity, price: it.price, total: it.price * it.quantity }))
     };
@@ -3306,11 +3389,24 @@ export default function PatientDetailPage() {
     if (patient) clinicApi.savePatientPayments(patient.id, nextInvoices);
 
     if (patient) {
+      const balDelta = -((data.balanceApplied || 0) + (data.debtAmount || 0));
+      if (balDelta !== 0) {
+        const updatedBal = await clinicApi.updatePatientBalance(patient.id, balDelta);
+        const nextBal = updatedBal !== null ? updatedBal : Math.round(Number(patient.balance) || 0) + balDelta;
+        setPatient((prev) => (prev ? { ...prev, balance: nextBal } : null));
+        setImportedOfficialBalance(nextBal);
+      }
+
       // 1. Close active appointment for this patient in Zapis/Calendar
       if (activeApt) {
-        clinicApi.updateAppointmentStatus(activeApt.id, data.isDebt ? 'debt' : 'completed').catch(() => {});
+        const nextAptStatus = data.isDebt ? 'debt' : 'completed';
+        await clinicApi.updateAppointment(activeApt.id, {
+          price: data.finalTotal,
+          paid_amount: (Number(activeApt.paid_amount) || 0) + realPaid,
+          status: nextAptStatus as Appointment['status'],
+        }).catch(() => {});
         setPatientAppointments((prev) =>
-          prev.map((a) => (a.id === activeApt.id ? { ...a, status: data.isDebt ? 'debt' : 'completed' } : a))
+          prev.map((a) => (a.id === activeApt.id ? { ...a, price: data.finalTotal, paid_amount: (Number(a.paid_amount) || 0) + realPaid, status: nextAptStatus as Appointment['status'] } : a))
         );
       }
 
@@ -3551,9 +3647,22 @@ export default function PatientDetailPage() {
         {tabDefinitions.map((tab) => {
           const isActive = activeTab === tab.id;
           const label = tk(tab.labelKey);
+          const cloudZero =
+            user?.role !== 'superadmin' &&
+            user?.cloudStorageQuotaGb !== undefined &&
+            Number(user.cloudStorageQuotaGb) <= 0;
+          const isLockedTab =
+            (tab.id === 'Фотопротокол' &&
+              (cloudZero ||
+                (!isModuleEnabled(user, 'foto') &&
+                  !isModuleEnabled(user, 'rentgen') &&
+                  !isModuleEnabled(user, 'skan')))) ||
+            (tab.id === 'Лаборатория' && !isModuleEnabled(user, 'lab')) ||
+            (tab.id === 'Задачи' && !isModuleEnabled(user, 'tasks'));
           return (
-            <button key={tab.id} onClick={() => setActiveTab(tab.id)} className={`relative -mb-px px-1 pb-3 pt-1 text-sm font-semibold whitespace-nowrap transition border-b-2 ${isActive ? 'border-blue-600 text-slate-900 dark:text-white' : 'border-transparent text-slate-400 dark:text-slate-500 hover:text-slate-700 dark:hover:text-slate-200'}`}>
-              {label}
+            <button key={tab.id} onClick={() => setActiveTab(tab.id)} className={`relative -mb-px px-1 pb-3 pt-1 text-sm font-semibold whitespace-nowrap transition border-b-2 inline-flex items-center gap-1.5 ${isActive ? 'border-blue-600 text-slate-900 dark:text-white' : 'border-transparent text-slate-400 dark:text-slate-500 hover:text-slate-700 dark:hover:text-slate-200'}`}>
+              <span>{label}</span>
+              {isLockedTab && <Lock className="w-3.5 h-3.5 text-amber-500" />}
             </button>
           );
         })}
@@ -5855,20 +5964,32 @@ export default function PatientDetailPage() {
                     </td>
                     {canReversePayment && (
                       <td className="py-3 px-3 text-right whitespace-nowrap">
-                        {inv.kind === 'payment' && inv.st !== 'cancelled' && (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setReverseReason('');
-                              setReverseTarget(inv);
-                            }}
-                            title={language === 'uz' ? "To'lovni bekor qilish / qaytarish" : language === 'en' ? 'Reverse payment' : 'Отменить / вернуть оплату'}
-                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-rose-50 dark:bg-rose-950/40 hover:bg-rose-100 dark:hover:bg-rose-900/60 text-rose-600 dark:text-rose-300 border border-rose-200 dark:border-rose-800/60 text-[11px] font-bold transition"
-                          >
-                            <RotateCcw className="w-3 h-3" />
-                            <span>{language === 'uz' ? 'Qaytarish' : language === 'en' ? 'Reverse' : 'Возврат'}</span>
-                          </button>
-                        )}
+                        <div className="inline-flex items-center justify-end gap-1.5">
+                          {inv.kind === 'payment' && inv.st !== 'cancelled' && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setReverseReason('');
+                                setReverseTarget(inv);
+                              }}
+                              title={language === 'uz' ? "To'lovni bekor qilish / qaytarish" : language === 'en' ? 'Reverse payment' : 'Отменить / вернуть оплату'}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-rose-50 dark:bg-rose-950/40 hover:bg-rose-100 dark:hover:bg-rose-900/60 text-rose-600 dark:text-rose-300 border border-rose-200 dark:border-rose-800/60 text-[11px] font-bold transition"
+                            >
+                              <RotateCcw className="w-3 h-3" />
+                              <span>{language === 'uz' ? 'Qaytarish' : language === 'en' ? 'Reverse' : 'Возврат'}</span>
+                            </button>
+                          )}
+                          {inv.kind === 'payment' && canDeletePayment && (
+                            <button
+                              type="button"
+                              onClick={() => handleDeletePayment(inv)}
+                              title={language === 'uz' ? "Butunlay o'chirish (faqat direktor)" : language === 'en' ? 'Delete permanently (director only)' : 'Удалить полностью (только директор)'}
+                              className="p-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-rose-100 dark:hover:bg-rose-950/60 text-rose-600 dark:text-rose-400 border border-slate-200 dark:border-slate-700 transition"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                        </div>
                       </td>
                     )}
                   </tr>
@@ -6345,7 +6466,16 @@ export default function PatientDetailPage() {
               {commsFilter === 'sms' && underDev(tk('sms_messages'))}
 
               {/* SUBVIEW 5: TELEGRAM — Sozlamalarда ulanmagan bo'lsa "ulang" ko'rsatamiz */}
-              {commsFilter === 'telegram' && !socialTgConnected && (
+              {commsFilter === 'telegram' && !isModuleEnabled(user, 'telegram') && (
+                <TariffLockCard
+                  title="Telegram integratsiyasi yopiq"
+                  description="Bemorlar bilan Telegram orqali yozishish va avto-eslatmalar Standard tarifidan boshlab ochiladi."
+                  requiredPlan="Standard"
+                  currentPlan={user?.planTier}
+                />
+              )}
+
+              {commsFilter === 'telegram' && isModuleEnabled(user, 'telegram') && !socialTgConnected && (
                 <div className="py-16 text-center space-y-4">
                   <div className="w-16 h-16 rounded-2xl bg-sky-100 dark:bg-sky-950/60 text-sky-500 flex items-center justify-center mx-auto">
                     <Send className="w-8 h-8" />
@@ -6359,7 +6489,7 @@ export default function PatientDetailPage() {
                   </Link>
                 </div>
               )}
-              {commsFilter === 'telegram' && socialTgConnected && (
+              {commsFilter === 'telegram' && isModuleEnabled(user, 'telegram') && socialTgConnected && (
                 <div className="space-y-4">
                   {/* Header: bemor + Telegram akkaunt holati */}
                   <div className="p-4 bg-sky-50 dark:bg-sky-950/40 border border-sky-100 dark:border-sky-900 rounded-2xl flex items-center justify-between text-xs">
@@ -6552,14 +6682,30 @@ export default function PatientDetailPage() {
               )}
 
               {/* SUBVIEW 6: WHATSAPP — hozircha ishlab chiqilmoqda */}
-              {commsFilter === 'whatsapp' && underDev('WhatsApp')}
+              {commsFilter === 'whatsapp' && !isModuleEnabled(user, 'whatsapp') && (
+                <TariffLockCard
+                  title="WhatsApp integratsiyasi yopiq"
+                  description="WhatsApp Business orqali bemorlar bilan yozishma Pro tarifidan boshlab ochiladi."
+                  requiredPlan="Pro"
+                  currentPlan={user?.planTier}
+                />
+              )}
+              {commsFilter === 'whatsapp' && isModuleEnabled(user, 'whatsapp') && underDev('WhatsApp')}
             </div>
           </div>
         </div>
       )}
 
       {/* TAB 9: ЛАБОРАТОРИЯ (Dental Technician Lab Orders) */}
-      {activeTab === 'Лаборатория' && (
+      {activeTab === 'Лаборатория' && !isModuleEnabled(user, 'lab') && (
+        <TariffLockCard
+          title="Laboratoriya va Zubnoy texnik moduli yopiq"
+          description="Laboratoriya naryadlari va texniklarga buyurtma berish Pro tarifida bepul ochiladi (yoki Solo/Start/Standard tariflarida +100 000 so'm/texnik add-on orqali)."
+          requiredPlan="Pro (yoki +100k add-on)"
+          currentPlan={user?.planTier}
+        />
+      )}
+      {activeTab === 'Лаборатория' && isModuleEnabled(user, 'lab') && (
         <div className="space-y-4">
           {/* Header Bar */}
           <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-5 shadow-2xs flex flex-wrap items-center justify-between gap-3">
@@ -6748,7 +6894,15 @@ export default function PatientDetailPage() {
       )}
 
       {/* TAB 10: ЗАДАЧИ (Screenshot 3: Task card with 04.03.2027, services, signature) */}
-      {activeTab === 'Задачи' && (
+      {activeTab === 'Задачи' && !isModuleEnabled(user, 'tasks') && (
+        <TariffLockCard
+          title="Vazifalar (Tasks) moduli yopiq"
+          description="Bemorlar va jamoa bo‘yicha vazifa berish hamda nazorat qilish Start tarifidan boshlab ochiladi."
+          requiredPlan="Start"
+          currentPlan={user?.planTier}
+        />
+      )}
+      {activeTab === 'Задачи' && isModuleEnabled(user, 'tasks') && (
         <div className="space-y-4 bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-2xs p-6 text-slate-900 dark:text-white">
           <div className="flex items-center justify-between">
             <h2 className="text-sm font-bold text-slate-800 dark:text-white">{tk('tasks')}</h2>
@@ -7599,7 +7753,9 @@ export default function PatientDetailPage() {
                 const hasDebt = curBal < 0;
                 const disc = hasDebt ? Math.max(0, Math.round(parseSpaceNumber(newPaymentDiscount))) : 0;
                 const debt = hasDebt ? -curBal : 0;
-                const newBal = curBal + payAmt + disc;
+                const debtAfterPay = hasDebt ? Math.max(0, debt - payAmt) : 0;
+                const effectiveDisc = hasDebt ? Math.min(disc, debtAfterPay) : 0;
+                const newBal = curBal + payAmt + effectiveDisc;
                 const remainingDebt = newBal < 0 ? -newBal : 0;
                 const toBalance = newBal > 0 ? newBal : 0;
                 const fmt = (n: number) => n.toLocaleString('ru-RU');

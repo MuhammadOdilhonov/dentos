@@ -256,6 +256,21 @@ function applyNaryadLogEntry(list: NaryadLogEntry[], entry: NaryadLogEntry, pati
 export const clinicApi = {
   async hydratePatient(patientId: number) { if (!isDemoClinic()) await hydratePatientRecords(patientId); },
   // Employees
+  async uploadEmployeeAvatar(employeeId: number, file: File): Promise<string> {
+    if (demoBlocked()) throw new Error('Demo rejimda rasm yuklab bo‘lmaydi.');
+    bustApiCache();
+    const cid = getActiveClinicId();
+    const fd = new FormData();
+    fd.append('file', file);
+    const res = await apiFetch(`${API_BASE}/employees/${employeeId}/upload-avatar/`, {
+      method: 'POST',
+      headers: cid ? { 'X-Clinic-ID': String(cid) } : {},
+      body: fd,
+    });
+    const data = await res.json();
+    return data.avatar as string;
+  },
+
   async getEmployees(branchId?: number, overrideClinicId?: number): Promise<Employee[]> {
     const cid = overrideClinicId !== undefined ? overrideClinicId : getActiveClinicId();
     const storageKey = getClinicStorageKey('32desk_custom_employees', cid);
@@ -2255,7 +2270,8 @@ export const clinicApi = {
     amount: number,
     payment_method: string,
     operator_name?: string,
-    cash_register?: string
+    cash_register?: string,
+    discount_amount?: number
   ): Promise<void> {
     const reg = cash_register || (
       payment_method.toLowerCase().includes('перевод') || payment_method.toLowerCase().includes('счет') || payment_method.toLowerCase().includes('bank') ? 'bank_transfer' :
@@ -2271,6 +2287,7 @@ export const clinicApi = {
         body: JSON.stringify({
           request_id: crypto.randomUUID(),
           amount,
+          discount_amount: discount_amount || 0,
           payment_method,
           operator_name: operator_name || 'Kassir',
           cash_register: reg
@@ -3959,6 +3976,19 @@ export const clinicApi = {
   async getClinicStorage(id?: number): Promise<ClinicStorageDetail | null> {
     const url = id ? `${API_BASE}/clinics/${id}/storage/` : `${API_BASE}/clinics/my-storage/`;
     return safeFetch<ClinicStorageDetail | null>(url, null);
+  },
+
+  async setClinicSharingMode(patient_sharing_mode: 'branch' | 'shared'): Promise<{ ok: boolean; patient_sharing_mode: 'branch' | 'shared' }> {
+    const res = await apiFetch(`${API_BASE}/clinic/sharing-mode/`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ patient_sharing_mode }),
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new ApiError(err.detail || "Rejimni o'zgartirishda xatolik", res.status);
+    }
+    return await res.json();
   },
 
   // Superadmin: klinika direktorining Gmail (login) va/yoki parolini o'zgartiradi.

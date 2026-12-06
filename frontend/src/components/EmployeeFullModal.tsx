@@ -53,9 +53,10 @@ const DEFAULT_DAYS: { day: EmployeeDaySchedule['day']; labelUz: string; labelRu:
 interface EmployeeFullModalProps {
   isOpen: boolean;
   onClose: () => void;
-  onSave: (employeeData: Partial<Employee>) => Promise<void>;
+  onSave: (employeeData: Partial<Employee>, avatarFile?: File | null) => Promise<void>;
   onDelete?: (id: number) => Promise<void>;
   employeeToEdit?: Employee | null;
+  employees?: Employee[];
   workplaces: WorkplaceItem[];
   specialties: SpecialtyItem[];
   branches?: Branch[];
@@ -67,6 +68,7 @@ export default function EmployeeFullModal({
   onSave,
   onDelete,
   employeeToEdit,
+  employees = [],
   workplaces,
   specialties,
   branches
@@ -108,6 +110,7 @@ export default function EmployeeFullModal({
   const [color, setColor] = useState('#3B82F6');
   const [gender, setGender] = useState<'male' | 'female'>('male');
   const [avatar, setAvatar] = useState<string>('');
+  const [avatarFile, setAvatarFile] = useState<File | null>(null);
 
   // Tab 2: График
   const [scheduleList, setScheduleList] = useState<EmployeeDaySchedule[]>([]);
@@ -130,6 +133,7 @@ export default function EmployeeFullModal({
 
   const [isSaving, setIsSaving] = useState(false);
   const [isDeleting, setIsDeleting] = useState(false);
+  const [saveError, setSaveError] = useState('');
 
   // Initialize form when opening
   useEffect(() => {
@@ -155,6 +159,7 @@ export default function EmployeeFullModal({
       setColor(employeeToEdit.color || PALETTE_COLORS[0]);
       setGender((employeeToEdit.gender as 'male' | 'female') || 'male');
       setAvatar(employeeToEdit.avatar || '');
+      setAvatarFile(null);
 
       // Schedule
       if (employeeToEdit.schedule_details && employeeToEdit.schedule_details.length > 0) {
@@ -248,6 +253,7 @@ export default function EmployeeFullModal({
       setColor(PALETTE_COLORS[0]);
       setGender('male');
       setAvatar('');
+      setAvatarFile(null);
       setRole('doctor');
       setDeputyHasSchedule(false);
       setMainChair(workplaces[0]?.name || 'Кресло 1');
@@ -294,15 +300,27 @@ export default function EmployeeFullModal({
 
   const handleAvatarUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
-    if (file) {
-      const reader = new FileReader();
-      reader.onload = (uploadEvent) => {
-        if (uploadEvent.target?.result) {
-          setAvatar(String(uploadEvent.target.result));
-        }
-      };
-      reader.readAsDataURL(file);
+    e.target.value = '';
+    if (!file) return;
+    if (file.size > 5 * 1024 * 1024) {
+      setSaveError(
+        language === 'ru'
+          ? 'Размер фото не должен превышать 5 МБ.'
+          : language === 'en'
+          ? 'Photo size must not exceed 5 MB.'
+          : 'Rasm hajmi 5 MB dan oshmasligi kerak.'
+      );
+      return;
     }
+    setSaveError('');
+    setAvatarFile(file);
+    const reader = new FileReader();
+    reader.onload = (uploadEvent) => {
+      if (uploadEvent.target?.result) {
+        setAvatar(String(uploadEvent.target.result));
+      }
+    };
+    reader.readAsDataURL(file);
   };
 
   // Schedule interval helpers (Pure immutable updates)
@@ -468,6 +486,7 @@ export default function EmployeeFullModal({
       return;
     }
 
+    setSaveError('');
     setIsSaving(true);
     try {
       const full = `${firstName.trim()} ${lastName.trim()}`.trim();
@@ -556,7 +575,9 @@ export default function EmployeeFullModal({
         ),
         color,
         gender,
-        avatar: avatar || undefined,
+        avatar: avatarFile
+          ? (employeeToEdit?.avatar || undefined)
+          : (avatar && !avatar.startsWith('data:') && avatar.length <= 500 ? avatar : undefined),
         chair: primaryChairFinal,
         assigned_chairs: assignedChairsList,
         schedule: scheduleSummary,
@@ -591,19 +612,22 @@ export default function EmployeeFullModal({
         // Parol FAQAT foydalanuvchi yangi parol kiritganda yuboriladi;
         // aks holda backendga UMUMAN bormaydi — joriy parol saqlanadi.
         if (wantsPasswordChange) (changed as any).password = password.trim();
-        if (Object.keys(changed).length === 0) {
+        if (Object.keys(changed).length === 0 && !avatarFile) {
           onClose();
           return;
         }
-        (changed as any).clinic = payload.clinic; // updateEmployee X-Clinic-ID uchun ishlatadi
-        await onSave(changed);
+        if (Object.keys(changed).length > 0) {
+          (changed as any).clinic = payload.clinic; // updateEmployee X-Clinic-ID uchun ishlatadi
+        }
+        await onSave(changed, avatarFile);
       } else {
         (payload as any).password = password.trim() || '123456';
-        await onSave(payload);
+        await onSave(payload, avatarFile);
       }
       onClose();
-    } catch (err) {
+    } catch (err: any) {
       console.error(err);
+      setSaveError(err?.message || err?.detail || 'Xodimni saqlashda xatolik yuz berdi');
     } finally {
       setIsSaving(false);
     }
@@ -766,10 +790,41 @@ export default function EmployeeFullModal({
                     className="w-full px-4 py-2.5 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl text-sm font-black text-slate-900 dark:text-white focus:ring-2 focus:ring-blue-500 outline-none transition disabled:opacity-60 cursor-pointer shadow-xs"
                   >
                     {/* Direktor roli yaratilmaydi — klinikaning direktori allaqachon bitta (superadmin ochadi) */}
-                    <option value="deputy_director">{tr('employee.deputyDirector')}</option>
-                    <option value="admin">{tr('employee.administrator')}</option>
-                    <option value="doctor">{tr('employee.doctor')}</option>
-                    <option value="kassa">{tr('employee.cashier')}</option>
+                    {(
+                      [
+                        { value: 'deputy_director', label: tr('employee.deputyDirector') },
+                        { value: 'admin', label: tr('employee.administrator') },
+                        { value: 'doctor', label: tr('employee.doctor') },
+                        { value: 'kassa', label: tr('employee.cashier') },
+                      ] as const
+                    ).map((opt) => {
+                      const activeCount = employees.filter(
+                        (e) => e.is_active !== false && e.role === opt.value
+                      ).length;
+                      const rl = user?.roleLimits?.[opt.value];
+                      const maxVal = opt.value === 'doctor' ? (user?.maxDoctors ?? rl) : rl;
+                      const isUnlim =
+                        user?.role === 'superadmin' ||
+                        maxVal === undefined ||
+                        maxVal === null ||
+                        (opt.value === 'doctor' && maxVal === 0);
+                      const rem = isUnlim ? null : Math.max(0, Number(maxVal) - activeCount);
+                      const isEditingSameRole = employeeToEdit?.role === opt.value;
+                      const disabledOpt = !employeeToEdit && rem !== null && rem <= 0;
+                      const suffix =
+                        user?.role === 'superadmin' || employeeToEdit || employees.length === 0
+                          ? ''
+                          : rem === null
+                            ? ' (cheksiz)'
+                            : rem === 0 && !isEditingSameRole
+                              ? ' — 0 ta qoldi (yopiq)'
+                              : ` (${rem} ta qoldi)`;
+                      return (
+                        <option key={opt.value} value={opt.value} disabled={disabledOpt}>
+                          {opt.label}{suffix}
+                        </option>
+                      );
+                    })}
                   </select>
 
                   <p className="text-[11px] text-slate-500 dark:text-slate-400">
@@ -1098,7 +1153,7 @@ export default function EmployeeFullModal({
                         <input
                           ref={fileInputRef}
                           type="file"
-                          accept="image/*"
+                          accept="image/jpeg,image/png,image/webp,image/gif"
                           disabled={isRestricted}
                           onChange={handleAvatarUpload}
                           className="hidden"
@@ -1776,19 +1831,26 @@ export default function EmployeeFullModal({
                 </button>
               ) : (
                 /* FINAL STEP: Saqlash — faqat shu tugma saqlaydi */
-                <button
-                  type="button"
-                  onClick={handleFinalSave}
-                  disabled={isSaving}
-                  className="flex items-center space-x-2 px-7 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 active:scale-98 text-white text-xs sm:text-sm font-bold transition shadow-md shadow-emerald-500/20 disabled:opacity-50"
-                >
-                  <Check className="w-4 h-4" />
-                  <span>
-                    {isSaving
-                      ? tr('employee.saving')
-                      : tr('employee.save')}
-                  </span>
-                </button>
+                <div className="flex flex-col items-end gap-2">
+                  {saveError && (
+                    <div className="rounded-xl bg-rose-50 dark:bg-rose-950/60 border border-rose-200 dark:border-rose-800 px-3 py-2 text-xs font-semibold text-rose-700 dark:text-rose-300 max-w-sm text-right">
+                      {saveError}
+                    </div>
+                  )}
+                  <button
+                    type="button"
+                    onClick={handleFinalSave}
+                    disabled={isSaving}
+                    className="flex items-center space-x-2 px-7 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 active:scale-98 text-white text-xs sm:text-sm font-bold transition shadow-md shadow-emerald-500/20 disabled:opacity-50"
+                  >
+                    <Check className="w-4 h-4" />
+                    <span>
+                      {isSaving
+                        ? tr('employee.saving')
+                        : tr('employee.save')}
+                    </span>
+                  </button>
+                </div>
               )}
             </div>
           </div>

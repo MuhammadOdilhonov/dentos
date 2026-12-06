@@ -81,19 +81,24 @@ def compute_clinic_storage(clinic_id):
     cloud_used_mb = round(cloud_used_bytes / (1024 ** 2), 2)
     cloud_used_gb = round(cloud_used_bytes / (1024 ** 3), 4)
 
-    cloud_quota_gb = float(clinic.cloud_storage_quota_gb) if clinic.cloud_storage_quota_gb is not None else float(clinic.storage_quota_gb or 1000.0)
+    cloud_quota_gb = float(clinic.cloud_storage_quota_gb) if clinic.cloud_storage_quota_gb is not None else float(clinic.storage_quota_gb if clinic.storage_quota_gb is not None else 1000.0)
     cloud_free_gb = max(0.0, round(cloud_quota_gb - cloud_used_gb, 4))
-    cloud_percent = min(100.0, round((cloud_used_gb / (cloud_quota_gb or 1.0)) * 100, 2))
+    if cloud_quota_gb <= 0:
+        cloud_percent = 100.0 if cloud_used_bytes > 0 else 0.0
+        cloud_warning = False
+        cloud_limit_exceeded = True
+        cloud_warning_msg = ''
+    else:
+        cloud_percent = min(100.0, round((cloud_used_gb / cloud_quota_gb) * 100, 2))
+        # Cloud warning: <= 10 GB remaining (or >= 85% full)
+        cloud_warning = cloud_free_gb <= 10.0 or (cloud_percent >= 85.0 and cloud_used_gb > 0)
+        cloud_limit_exceeded = cloud_used_bytes >= (cloud_quota_gb * (1024 ** 3))
 
-    # Cloud warning: <= 10 GB remaining (or >= 90% full)
-    cloud_warning = cloud_free_gb <= 10.0 or (cloud_percent >= 90.0 and cloud_used_gb > 0)
-    cloud_limit_exceeded = cloud_used_bytes >= (cloud_quota_gb * (1024 ** 3))
-
-    cloud_warning_msg = ''
-    if cloud_limit_exceeded:
-        cloud_warning_msg = f"Cloud (Cloupard) xotira limiti to'ldi ({cloud_quota_gb} GB)!"
-    elif cloud_warning:
-        cloud_warning_msg = f"Diqqat: Cloud (Cloupard) xotirada {round(cloud_free_gb, 1)} GB joy qoldi (10 GB dan kam)!"
+        cloud_warning_msg = ''
+        if cloud_limit_exceeded:
+            cloud_warning_msg = f"Cloud (Cloupard) xotira limiti to'ldi ({cloud_quota_gb} GB)!"
+        elif cloud_warning:
+            cloud_warning_msg = f"Diqqat: Cloud (Cloupard) xotirada {round(cloud_free_gb, 1)} GB joy qoldi (10 GB dan kam)!"
 
     # ──────────────────────────────────────────────────────────────────────────
     # 2. SERVER STORAGE (Asosiy Server): Barcha matnlar, shifokorlar rasmlari,
@@ -183,8 +188,8 @@ def compute_clinic_storage(clinic_id):
     server_free_mb = max(0.0, round((server_quota_gb * 1024) - server_used_mb, 2))
     server_percent = min(100.0, round((server_used_gb / (server_quota_gb or 1.0)) * 100, 2))
 
-    # Server warning: <= 1.0 GB remaining (or >= 90% full)
-    server_warning = server_free_gb <= 1.0 or (server_percent >= 90.0 and server_used_gb > 0)
+    # Server warning: <= 1.0 GB remaining (or >= 85% full)
+    server_warning = server_free_gb <= 1.0 or (server_percent >= 85.0 and server_used_gb > 0)
     server_limit_exceeded = total_server_bytes >= (server_quota_gb * (1024 ** 3))
 
     server_warning_msg = ''

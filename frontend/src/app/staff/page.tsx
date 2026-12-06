@@ -76,15 +76,23 @@ export default function StaffPage() {
     setIsFullModalOpen(true);
   };
 
-  const handleSaveEmployee = async (employeeData: Partial<Employee>) => {
+  const handleSaveEmployee = async (employeeData: Partial<Employee>, avatarFile?: File | null) => {
     const payload = {
       ...employeeData,
       clinic: employeeData.clinic || user?.clinicId || undefined
     };
+    let savedId = selectedEmployee?.id;
     if (selectedEmployee?.id) {
-      await clinicApi.updateEmployee(selectedEmployee.id, payload);
+      const nonMetaKeys = Object.keys(employeeData).filter((k) => k !== 'clinic');
+      if (nonMetaKeys.length > 0) {
+        await clinicApi.updateEmployee(selectedEmployee.id, payload);
+      }
     } else {
-      await clinicApi.createEmployee(payload);
+      const created = await clinicApi.createEmployee(payload);
+      savedId = created?.id;
+    }
+    if (avatarFile && savedId) {
+      await clinicApi.uploadEmployeeAvatar(savedId, avatarFile);
     }
     await loadStaff();
     await refreshBranches();
@@ -227,19 +235,122 @@ export default function StaffPage() {
               <p className="text-xs sm:text-sm font-medium text-slate-500 dark:text-slate-300">
                 {l.pageSub}
               </p>
+              {user && user.role !== 'superadmin' && (() => {
+                const active = employees.filter(e => e.is_active !== false);
+                const counts: Record<string, number> = {
+                  doctor: active.filter(e => e.role === 'doctor').length,
+                  director: active.filter(e => e.role === 'director').length,
+                  deputy_director: active.filter(e => e.role === 'deputy_director').length,
+                  admin: active.filter(e => e.role === 'admin').length,
+                  kassa: active.filter(e => e.role === 'kassa').length,
+                };
+                const roleLabels: { key: string; label: string }[] = [
+                  { key: 'doctor', label: 'Doktorlar' },
+                  { key: 'director', label: 'Direktor' },
+                  { key: 'deputy_director', label: "O'rinbosar" },
+                  { key: 'admin', label: 'Admin' },
+                  { key: 'kassa', label: 'Kassa' },
+                ];
+                return (
+                  <div className="flex flex-wrap items-center gap-1.5 mt-2">
+                    <span className="text-[11px] font-bold px-2 py-0.5 rounded-lg bg-blue-50 dark:bg-blue-950/50 text-blue-700 dark:text-sky-300 border border-blue-200 dark:border-blue-800">
+                      Tarif: {user.planTier || 'Pro'}
+                    </span>
+                    {roleLabels.map(r => {
+                      const rl = user.roleLimits?.[r.key];
+                      const maxVal = r.key === 'doctor' ? (user.maxDoctors ?? rl) : rl;
+                      const limitTxt = maxVal === undefined || maxVal === null || (r.key === 'doctor' && maxVal === 0)
+                        ? '∞'
+                        : String(maxVal);
+                      const atLimit = limitTxt !== '∞' && counts[r.key] >= Number(limitTxt);
+                      return (
+                        <span
+                          key={r.key}
+                          className={`text-[11px] font-semibold px-2 py-0.5 rounded-lg border ${
+                            atLimit
+                              ? 'bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300 border-amber-200 dark:border-amber-800'
+                              : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700'
+                          }`}
+                        >
+                          {r.label}: {counts[r.key]}/{limitTxt}
+                        </span>
+                      );
+                    })}
+                  </div>
+                );
+              })()}
             </div>
           </div>
         </div>
 
-        {isDirectorOrAdmin && (
-          <button
-            onClick={handleOpenAdd}
-            className="flex items-center space-x-2 px-4 py-2.5 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs sm:text-sm font-bold shadow-md shadow-blue-500/20 transition active:scale-95"
-          >
-            <UserPlus className="w-4 h-4" />
-            <span>{l.addBtn}</span>
-          </button>
-        )}
+        {isDirectorOrAdmin && (() => {
+          const active = employees.filter(e => e.is_active !== false);
+          const creatableRoles: { key: 'doctor' | 'deputy_director' | 'admin' | 'kassa'; label: string }[] = [
+            { key: 'doctor', label: 'Doktor' },
+            { key: 'admin', label: 'Admin' },
+            { key: 'kassa', label: 'Kassa' },
+            { key: 'deputy_director', label: "O'rinbosar" },
+          ];
+          const isSuper = user?.role === 'superadmin';
+          const parts: string[] = [];
+          let hasUnlimited = isSuper;
+          let totalRemaining = 0;
+
+          if (!isSuper && user) {
+            creatableRoles.forEach(({ key, label }) => {
+              const rl = user.roleLimits?.[key];
+              const maxVal = key === 'doctor' ? (user.maxDoctors ?? rl) : rl;
+              const isUnlim =
+                maxVal === undefined ||
+                maxVal === null ||
+                (key === 'doctor' && maxVal === 0);
+              const count = active.filter(e => e.role === key).length;
+              if (isUnlim) {
+                hasUnlimited = true;
+              } else {
+                const rem = Math.max(0, Number(maxVal) - count);
+                totalRemaining += rem;
+                if (rem > 0) parts.push(`${label}: ${rem} ta`);
+              }
+            });
+          }
+          const isFull = !isSuper && !hasUnlimited && totalRemaining === 0;
+          return (
+            <div className="flex flex-wrap items-center gap-2.5">
+              {!isSuper && (
+                <div
+                  className={`px-3 py-2 rounded-xl border text-xs font-semibold ${
+                    isFull
+                      ? 'bg-rose-50 dark:bg-rose-950/40 border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300'
+                      : 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-300'
+                  }`}
+                >
+                  {isFull ? (
+                    <span>Limit to‘lgan — 0 ta qo‘shish mumkin</span>
+                  ) : hasUnlimited ? (
+                    <span>
+                      {parts.length > 0
+                        ? `${parts.join(' · ')} qoldi · boshqa rollar cheksiz`
+                        : 'Cheksiz xodim qo‘shish imkoni bor'}
+                    </span>
+                  ) : (
+                    <span>
+                      Yana <b>{totalRemaining} ta</b> xodim qo‘shish mumkin ({parts.join(', ')})
+                    </span>
+                  )}
+                </div>
+              )}
+              <button
+                onClick={handleOpenAdd}
+                disabled={isFull}
+                className="flex items-center space-x-2 px-4 py-2.5 bg-blue-600 hover:bg-blue-700 disabled:bg-slate-400 disabled:cursor-not-allowed text-white rounded-xl text-xs sm:text-sm font-bold shadow-md shadow-blue-500/20 transition active:scale-95"
+              >
+                <UserPlus className="w-4 h-4" />
+                <span>{l.addBtn}</span>
+              </button>
+            </div>
+          );
+        })()}
       </div>
 
       {/* 2. Top Summary KPI Stats */}
@@ -335,12 +446,21 @@ export default function StaffPage() {
               {/* Header: Avatar, Name, Status, Edit */}
               <div className="flex items-start justify-between">
                 <div className="flex items-center space-x-3">
-                  <div
-                    className="w-12 h-12 rounded-2xl flex items-center justify-center text-white font-black text-base shadow-sm ring-2 ring-white/10"
-                    style={{ backgroundColor: emp.color }}
-                  >
-                    {emp.full_name.split(' ')[1]?.[0] || emp.full_name[0]}
-                  </div>
+                  {emp.avatar ? (
+                    // eslint-disable-next-line @next/next/no-img-element
+                    <img
+                      src={emp.avatar}
+                      alt={emp.full_name}
+                      className="w-12 h-12 rounded-2xl object-cover shadow-sm ring-2 ring-white/10 shrink-0"
+                    />
+                  ) : (
+                    <div
+                      className="w-12 h-12 rounded-2xl flex items-center justify-center text-white font-black text-base shadow-sm ring-2 ring-white/10 shrink-0"
+                      style={{ backgroundColor: emp.color }}
+                    >
+                      {emp.full_name.split(' ')[1]?.[0] || emp.full_name[0]}
+                    </div>
+                  )}
                   <div>
                     <h3 className="text-sm font-black text-slate-900 dark:text-white">
                       {emp.full_name}
@@ -460,6 +580,7 @@ export default function StaffPage() {
         onSave={handleSaveEmployee}
         onDelete={handleDeleteEmployee}
         employeeToEdit={selectedEmployee}
+        employees={employees}
         workplaces={workplaces}
         specialties={specialties}
         branches={branches}
