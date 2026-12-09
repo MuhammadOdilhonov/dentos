@@ -66,18 +66,29 @@ class RealtimeVersionTests(TestCase):
         r1 = client.post('/api/appointments/', payload1, format='json', HTTP_X_CLINIC_ID=str(self.clinic_a.id), **WRITE)
         self.assertEqual(r1.status_code, 201, r1.content)
 
-        # Same patient, overlapping time (even with another doctor) -> 400
-        payload2 = {
+        # Same patient, overlapping time with a DIFFERENT doctor -> 201 (multi-doctor concurrent booking allowed)
+        payload_other_doc = {
             'patient': self.pat_a.id,
             'doctor': doc2.id,
             'start_time': '2026-12-05T10:30:00',
             'end_time': '2026-12-05T11:30:00',
             'status': 'confirmed',
         }
-        r2 = client.post('/api/appointments/', payload2, format='json', HTTP_X_CLINIC_ID=str(self.clinic_a.id), **WRITE)
+        r_other = client.post('/api/appointments/', payload_other_doc, format='json', HTTP_X_CLINIC_ID=str(self.clinic_a.id), **WRITE)
+        self.assertEqual(r_other.status_code, 201, r_other.content)
+
+        # Same patient, overlapping time with the SAME doctor -> 400
+        payload_same_doc = {
+            'patient': self.pat_a.id,
+            'doctor': self.doc_a.id,
+            'start_time': '2026-12-05T10:30:00',
+            'end_time': '2026-12-05T11:30:00',
+            'status': 'confirmed',
+        }
+        r2 = client.post('/api/appointments/', payload_same_doc, format='json', HTTP_X_CLINIC_ID=str(self.clinic_a.id), **WRITE)
         self.assertEqual(r2.status_code, 400, r2.content)
 
-        # If first appointment becomes no_show, patient can book that time again
+        # If first appointment becomes no_show, patient can book the same doctor at that time again
         r_patch = client.patch(
             f"/api/appointments/{r1.data['id']}/",
             {'status': 'no_show'},
@@ -86,7 +97,7 @@ class RealtimeVersionTests(TestCase):
             **WRITE,
         )
         self.assertEqual(r_patch.status_code, 200)
-        r3 = client.post('/api/appointments/', payload2, format='json', HTTP_X_CLINIC_ID=str(self.clinic_a.id), **WRITE)
+        r3 = client.post('/api/appointments/', payload_same_doc, format='json', HTTP_X_CLINIC_ID=str(self.clinic_a.id), **WRITE)
         self.assertEqual(r3.status_code, 201, r3.content)
 
     def test_delete_today_noshow_appointment_saves_patient_audit_log(self):
@@ -150,3 +161,40 @@ class RealtimeVersionTests(TestCase):
                 )
                 self.assertEqual(get_res.status_code, 200)
                 get_res.close()
+
+    def test_clinic_notifications_scoped_and_real(self):
+        from clinic.reception_models import ReceptionContact, ReceptionMessage
+        client = self._login_a()
+        now = datetime.datetime.now()
+        Appointment.objects.create(
+            clinic=self.clinic_a,
+            patient=self.pat_a,
+            doctor=self.doc_a,
+            start_time=now + datetime.timedelta(hours=2),
+            end_time=now + datetime.timedelta(hours=3),
+            status='confirmed',
+        )
+        doc_b = Employee.objects.create(full_name='Doc B', clinic=self.clinic_b, role='doctor')
+        pat_b = Patient.objects.create(full_name='Pat B Secret', phone='+998909998877', clinic=self.clinic_b)
+        Appointment.objects.create(
+            clinic=self.clinic_b,
+            patient=pat_b,
+            doctor=doc_b,
+            start_time=now + datetime.timedelta(hours=2),
+            end_time=now + datetime.timedelta(hours=3),
+            status='confirmed',
+        )
+        contact_a = ReceptionContact.objects.create(clinic=self.clinic_a, key='tg:acc:101', patient=self.pat_a)
+        ReceptionMessage.objects.create(contact=contact_a, remote_id=1, direction='in', text='Ertaga soat 10 da boraman')
+        contact_b = ReceptionContact.objects.create(clinic=self.clinic_b, key='tg:acc:202', patient=pat_b)
+        ReceptionMessage.objects.create(contact=contact_b, remote_id=2, direction='in', text='Boshqa klinika xabari')
+
+        res = client.get('/api/notifications/', HTTP_X_CLINIC_ID=str(self.clinic_a.id))
+        self.assertEqual(res.status_code, 200, res.content)
+        notifs = res.data['notifications']
+        names = [n['patient_name'] for n in notifs]
+        messages = [n['message'] for n in notifs]
+        self.assertIn('Pat A', names)
+        self.assertIn('Ertaga soat 10 da boraman', messages)
+        self.assertNotIn('Pat B Secret', names)
+        self.assertNotIn('Boshqa klinika xabari', messages)

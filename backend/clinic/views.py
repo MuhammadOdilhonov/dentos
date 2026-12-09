@@ -1028,8 +1028,11 @@ class AppointmentViewSet(TenantViewSet):
 
         patient = validated_data.get('patient') or (instance.patient if instance else None)
         if patient:
+            # Bitta bemor bir vaqtda har xil shifokorlarga (3-4 ta shifokorga parallel) yozilishi mumkin,
+            # faqat AYNAN SHU shifokorda bir vaqtga takroriy yozilishining oldini olamiz.
             p_qs = Appointment.objects.filter(
                 patient=patient,
+                doctor=doctor,
                 start_time__lt=end_dt,
                 end_time__gt=start_dt,
             ).exclude(status__in=['cancelled', 'no_show', 'blocked'])
@@ -1039,7 +1042,7 @@ class AppointmentViewSet(TenantViewSet):
                 p_qs = p_qs.exclude(pk=instance.pk)
             if p_qs.exists():
                 raise ValidationError({
-                    'detail': 'Bu bemor ushbu vaqtda allaqachon boshqa qabulga yozilgan.'
+                    'detail': 'Bu bemor ushbu shifokorda bu vaqtda allaqachon yozilgan.'
                 })
 
         qs = Appointment.objects.filter(
@@ -3839,6 +3842,162 @@ def events_version(request):
         u = getattr(request, 'crm_principal', None)
         clinic_id = getattr(u, 'clinic_id', None) if u else None
     resp = Response({'clinic_id': clinic_id, 'versions': get_versions(clinic_id)})
+    resp['Cache-Control'] = 'no-store'
+    return resp
+
+
+@api_view(['GET'])
+def clinic_notifications(request):
+    """Klinikaga tegishli real xabarnomalar (qabul tasdiq/bekor/kechikish, Telegram/SMS xabarlar)."""
+    from .reception_models import ReceptionMessage, ReceptionDelivery
+    from . import sms_service
+
+    clinic_id = get_clinic_id(request)
+    u = getattr(request, 'crm_principal', None)
+    if not clinic_id and u:
+        clinic_id = getattr(u, 'clinic_id', None)
+    is_super = bool(getattr(request.user, 'is_superuser', False) or (u and u.is_superuser))
+
+    if not clinic_id:
+        if not is_super and getattr(settings, 'ENFORCE_API_AUTH', False):
+            return Response({'clinic_id': None, 'notifications': []}, status=status.HTTP_403_FORBIDDEN)
+        return Response({'clinic_id': None, 'notifications': []})
+
+    now = timezone.now()
+    today = now.date()
+    recent_cutoff = now - datetime.timedelta(hours=48)
+    window_end = now + datetime.timedelta(hours=48)
+    msg_cutoff = now - datetime.timedelta(days=7)
+
+    branch_id = request.query_params.get('branch')
+    items = []
+
+    # 1. Qabullar holatlari (tasdiqlandi, kechikmoqda, bekor qilindi, hisob kutilmoqda, ko'chirish so'rovi, yangi yozuv)
+    apt_qs = (
+        Appointment.objects.filter(clinic_id=clinic_id)
+        .exclude(status='blocked')
+        .filter(
+            Q(created_at__gte=recent_cutoff)
+            | Q(start_time__date=today)
+            | Q(start_time__gte=now - datetime.timedelta(hours=12), start_time__lte=window_end)
+        )
+        .select_related('patient', 'doctor', 'branch')
+        .order_by('-created_at', '-start_time')
+    )
+    apt_qs = scope_appointments_queryset(apt_qs, request)
+    if branch_id and str(branch_id).isdigit():
+        apt_qs = apt_qs.filter(branch_id=int(branch_id))
+
+    notif_statuses = {'confirmed', 'late', 'cancelled', 'no_show', 'waiting_bill', 'new'}
+    for apt in apt_qs[:60]:
+        notes = (apt.treatment_notes or '').strip()
+        is_reschedule = '[Bemor ko‘chirishni so‘radi]' in notes
+        if apt.status not in notif_statuses and not is_reschedule:
+            continue
+        if apt.status == 'new' and apt.created_at and apt.created_at < now - datetime.timedelta(hours=24):
+            continue
+
+        kind = 'reschedule' if is_reschedule else apt.status
+        ts = apt.created_at or apt.start_time
+        if apt.start_time:
+            time_label = apt.start_time.strftime('%d.%m %H:%M') if apt.start_time.date() != today else apt.start_time.strftime('%H:%M')
+        else:
+            time_label = ''
+
+        items.append({
+            'id': f'apt-{apt.id}-{kind}',
+            'kind': kind,
+            'source': 'appointment',
+            'patient_id': apt.patient_id,
+            'appointment_id': apt.id,
+            'patient_name': apt.patient.full_name if apt.patient else 'Bemor',
+            'phone': apt.patient.phone if apt.patient else '',
+            'doctor_name': apt.doctor.full_name if apt.doctor else '',
+            'time_label': time_label,
+            'message': notes,
+            'status': apt.status,
+            'timestamp': ts.isoformat() if ts else '',
+        })
+
+    # 2. Kiruvchi Telegram xabarlari va operator so'rovlari (shu klinikaga tegishli)
+    tg_msgs = (
+        ReceptionMessage.objects.filter(
+            contact__clinic_id=clinic_id,
+            direction='in',
+            created_at__gte=msg_cutoff,
+        )
+        .select_related('contact', 'contact__patient')
+        .order_by('-created_at', '-id')[:20]
+    )
+    for msg in tg_msgs:
+        patient = msg.contact.patient
+        if branch_id and str(branch_id).isdigit() and patient and patient.branch_id != int(branch_id):
+            continue
+        need_human = bool(msg.contact.human_requested or (isinstance(msg.result, dict) and msg.result.get('need_human')))
+        items.append({
+            'id': f'tg-in-{msg.id}',
+            'kind': 'human_requested' if need_human else 'telegram_reply',
+            'source': 'telegram',
+            'patient_id': msg.contact.patient_id,
+            'appointment_id': None,
+            'patient_name': patient.full_name if patient else 'Telegram bemor',
+            'phone': patient.phone if patient else '',
+            'doctor_name': '',
+            'time_label': msg.created_at.strftime('%d.%m %H:%M') if msg.created_at else '',
+            'message': (msg.text or '')[:140],
+            'status': 'human_requested' if need_human else 'received',
+            'timestamp': msg.created_at.isoformat() if msg.created_at else '',
+        })
+
+    # 3. Yuborilgan Telegram avto-eslatmalari (shu klinikaga tegishli)
+    tg_deliveries = (
+        ReceptionDelivery.objects.filter(
+            contact__clinic_id=clinic_id,
+            sent_at__isnull=False,
+            sent_at__gte=msg_cutoff,
+        )
+        .select_related('contact', 'contact__patient', 'appointment', 'appointment__doctor')
+        .order_by('-sent_at', '-id')[:15]
+    )
+    for deliv in tg_deliveries:
+        apt = deliv.appointment
+        if branch_id and str(branch_id).isdigit() and apt and apt.branch_id != int(branch_id):
+            continue
+        patient = deliv.contact.patient or (apt.patient if apt else None)
+        items.append({
+            'id': f'tg-rem-{deliv.id}',
+            'kind': 'telegram_reminder',
+            'source': 'telegram',
+            'patient_id': patient.id if patient else None,
+            'appointment_id': deliv.appointment_id,
+            'patient_name': patient.full_name if patient else 'Bemor',
+            'phone': patient.phone if patient else '',
+            'doctor_name': apt.doctor.full_name if (apt and apt.doctor) else '',
+            'time_label': apt.start_time.strftime('%d.%m %H:%M') if (apt and apt.start_time) else '',
+            'message': '',
+            'status': deliv.kind or 'sent',
+            'timestamp': deliv.sent_at.isoformat() if deliv.sent_at else '',
+        })
+
+    # 4. Shu klinikaga tegishli SMS yuborish jurnallari
+    for sms_log in sms_service.get_clinic_sms_logs(clinic_id, limit=15):
+        items.append({
+            'id': f"sms-{sms_log.get('id')}",
+            'kind': 'sms_sent',
+            'source': 'sms',
+            'patient_id': None,
+            'appointment_id': None,
+            'patient_name': sms_log.get('phone', 'SMS'),
+            'phone': sms_log.get('phone', ''),
+            'doctor_name': '',
+            'time_label': '',
+            'message': str(sms_log.get('text', ''))[:140],
+            'status': sms_log.get('status', 'sent'),
+            'timestamp': sms_log.get('sent_at', ''),
+        })
+
+    items.sort(key=lambda x: x.get('timestamp') or '', reverse=True)
+    resp = Response({'clinic_id': clinic_id, 'notifications': items[:25]})
     resp['Cache-Control'] = 'no-store'
     return resp
 

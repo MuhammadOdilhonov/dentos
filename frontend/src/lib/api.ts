@@ -2999,6 +2999,26 @@ export const clinicApi = {
     return safeFetch(`${API_BASE}/search/?q=${q}`, fallback);
   },
 
+  async getNotifications(branchId?: number, overrideClinicId?: number): Promise<import('./types').ClinicNotification[]> {
+    const cid = overrideClinicId !== undefined ? overrideClinicId : getActiveClinicId();
+    if (!cid) return [];
+    const params = new URLSearchParams();
+    params.append('clinic', String(cid));
+    if (branchId) params.append('branch', String(branchId));
+    try {
+      const res = await apiFetch(
+        `${API_BASE}/notifications/?${params.toString()}`,
+        { headers: { 'X-Clinic-ID': String(cid) } },
+        false
+      );
+      if (!res.ok) return [];
+      const data = await res.json();
+      return Array.isArray(data?.notifications) ? data.notifications : [];
+    } catch {
+      return [];
+    }
+  },
+
   // --- Director: Workplaces (Chairs / Cabinets) ---
   async getWorkplaces(branchId?: number, overrideClinicId?: number): Promise<WorkplaceItem[]> {
     const cid = overrideClinicId !== undefined ? overrideClinicId : getActiveClinicId();

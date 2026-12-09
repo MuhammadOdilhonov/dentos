@@ -204,3 +204,40 @@ export function getContrastTextColor(hexColor: string | undefined | null): '#FFF
   const brightness = (r * 299 + g * 587 + b * 114) / 1000;
   return brightness > 188 ? '#0F172A' : '#FFFFFF';
 }
+
+/**
+ * Softens bright saturated doctor colors into calm, muted pastel-slate tones
+ * so calendar cards are easy on the eyes while keeping each doctor distinct.
+ */
+export function softenCalendarColor(hexColor: string | undefined | null): string {
+  const raw = (hexColor || '').trim().replace('#', '');
+  let r = 91;
+  let g = 158;
+  let b = 214;
+
+  if (raw.length === 3) {
+    r = parseInt(raw[0] + raw[0], 16);
+    g = parseInt(raw[1] + raw[1], 16);
+    b = parseInt(raw[2] + raw[2], 16);
+  } else if (raw.length === 6) {
+    r = parseInt(raw.slice(0, 2), 16);
+    g = parseInt(raw.slice(2, 4), 16);
+    b = parseInt(raw.slice(4, 6), 16);
+  }
+
+  if ([r, g, b].some((v) => Number.isNaN(v))) return '#649BB8';
+
+  // Step 1: Desaturate 24% toward luminance gray
+  const lum = Math.round(r * 0.299 + g * 0.587 + b * 0.114);
+  const dr = r + (lum - r) * 0.24;
+  const dg = g + (lum - g) * 0.24;
+  const db = b + (lum - b) * 0.24;
+
+  // Step 2: Blend 22% toward soft cool-white (#EEF2F6 = 238, 242, 246)
+  const nr = Math.round(dr * 0.78 + 238 * 0.22);
+  const ng = Math.round(dg * 0.78 + 242 * 0.22);
+  const nb = Math.round(db * 0.78 + 246 * 0.22);
+
+  const toHex = (n: number) => Math.max(0, Math.min(255, n)).toString(16).padStart(2, '0');
+  return `#${toHex(nr)}${toHex(ng)}${toHex(nb)}`;
+}

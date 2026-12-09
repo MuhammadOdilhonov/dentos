@@ -88,7 +88,7 @@ def _get_eskiz_token(cfg):
     return None
 
 
-def send_sms(phone: str, text: str) -> dict:
+def send_sms(phone: str, text: str, clinic_id=None) -> dict:
     """
     Bemorga SMS yuboradi.
     Haqiqiy provayder ulangan bo'lsa API orqali yuboradi,
@@ -102,6 +102,7 @@ def send_sms(phone: str, text: str) -> dict:
     now_str = datetime.datetime.now().isoformat()
     log_entry = {
         'id': f'sms_{int(datetime.datetime.now().timestamp() * 1000)}',
+        'clinic_id': int(clinic_id) if clinic_id is not None and str(clinic_id).isdigit() else None,
         'phone': phone,
         'text': text,
         'sent_at': now_str,
@@ -141,3 +142,13 @@ def send_sms(phone: str, text: str) -> dict:
 
     _save_log(log_entry)
     return {'ok': True, 'log': log_entry}
+
+
+def get_clinic_sms_logs(clinic_id: int, limit: int = 20) -> list:
+    """Faqat shu klinikaga tegishli SMS yuborish jurnallarini qaytaradi."""
+    if not clinic_id or not str(clinic_id).isdigit():
+        return []
+    cid = int(clinic_id)
+    logs = _load_logs()
+    scoped = [entry for entry in logs if isinstance(entry, dict) and entry.get('clinic_id') == cid]
+    return scoped[:max(1, int(limit))]

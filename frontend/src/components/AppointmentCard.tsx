@@ -4,7 +4,8 @@ import React from 'react';
 import { Appointment } from '../lib/types';
 import {
   formatCompactPatientName,
-  getContrastTextColor
+  getContrastTextColor,
+  softenCalendarColor
 } from '../lib/appointmentOverlap';
 import {
   Circle,
@@ -85,8 +86,9 @@ export default function AppointmentCard({
     ))
   );
 
-  // Doctor color indicator & contrast text
-  const docColor = doctorColor || appointment.doctor_color || '#0EA5E9';
+  // Softened muted doctor color & contrast text
+  const rawDocColor = doctorColor || appointment.doctor_color || '#0EA5E9';
+  const docColor = softenCalendarColor(rawDocColor);
   const headerFg = getContrastTextColor(docColor);
   const isDarkTextHeader = headerFg === '#0F172A';
 
@@ -171,7 +173,6 @@ export default function AppointmentCard({
   const cardTooltip = [
     `${startTimeStr}–${endTimeStr}`,
     rawName,
-    appointment.patient_phone,
     statusLabel,
     noteText
   ]
@@ -258,7 +259,7 @@ export default function AppointmentCard({
             <span className={`font-mono text-[9.5px] font-bold shrink-0 ${isDarkTextHeader ? 'text-slate-900/80' : 'text-white/90'}`}>
               {startTimeStr}
             </span>
-            <span className="font-extrabold text-[11px] truncate">
+            <span className="font-semibold text-[11.5px] truncate">
               {displayName}
             </span>
           </div>
@@ -271,15 +272,20 @@ export default function AppointmentCard({
         </>
       ) : isCompactResting ? (
         <>
-          {/* COMPACT 30-MIN TOP COLORED HEADER: Row 1 Time + Status icon, Row 2 Name, Row 3 Phone */}
+          {/* COMPACT 30-MIN COLORED HEADER: Name + Status icon (no phone number) */}
           <div
-            className="px-2 py-[2px] shrink-0 flex flex-col justify-center min-w-0"
+            className="px-2 py-1 shrink-0 flex items-center justify-between gap-1 min-w-0"
             style={{ backgroundColor: docColor, color: headerFg }}
           >
-            <div className="flex items-center justify-between gap-1 min-w-0 leading-[13px]">
-              <span className={`font-mono text-[10px] font-bold truncate ${isDarkTextHeader ? 'text-slate-900/85' : 'text-white/95'}`}>
-                {isNarrow ? startTimeStr : `${startTimeStr}–${endTimeStr}`}
-              </span>
+            <span className="font-semibold text-[12.5px] sm:text-[13px] truncate tracking-tight leading-tight">
+              {displayName}
+            </span>
+            <div className="flex items-center gap-1 shrink-0">
+              {Boolean(noteText) && (
+                <span title={noteText} className={`shrink-0 ${isDarkTextHeader ? 'text-slate-900/75' : 'text-white/90'}`}>
+                  <MessageSquare className="w-2.5 h-2.5 shrink-0" />
+                </span>
+              )}
               <div
                 className="w-3.5 h-3.5 rounded-full bg-white/95 flex items-center justify-center shrink-0 shadow-2xs"
                 title={`${tk('appointment_status_label')}: ${statusLabel}`}
@@ -287,59 +293,51 @@ export default function AppointmentCard({
                 <StatusIcon className="w-2.5 h-2.5" style={{ color: statusCfg.color }} />
               </div>
             </div>
-
-            <div className="flex items-center justify-between gap-1 min-w-0 leading-[13px]">
-              <span className="font-extrabold text-[11px] truncate tracking-tight">
-                {displayName}
-              </span>
-              {appointment.sms_sent && (
-                <MessageSquare className={`w-2.5 h-2.5 shrink-0 ${isDarkTextHeader ? 'text-slate-900/80' : 'text-white/90'}`} />
-              )}
-            </div>
-
-            {appointment.patient_phone && (
-              <div className="flex items-center min-w-0 leading-[11px]">
-                <span className={`font-mono text-[9.5px] font-semibold truncate ${isDarkTextHeader ? 'text-slate-900/80' : 'text-white/90'}`}>
-                  {appointment.patient_phone}
-                </span>
-              </div>
-            )}
           </div>
 
-          {/* COMPACT WHITE BODY */}
-          <div className="flex-1 px-2 py-[2px] flex items-center justify-between gap-1 min-w-0 min-h-0 bg-white dark:bg-[#1E293B]">
-            <span className="truncate text-[10.5px] font-medium text-slate-700 dark:text-slate-200 leading-tight">
-              {noteText}
-            </span>
-            {hasDebt ? (
-              <span className="px-1 py-[1px] rounded font-black text-[8.5px] bg-rose-50 dark:bg-rose-950/70 text-rose-600 dark:text-rose-400 shrink-0 border border-rose-200 dark:border-rose-900/60">
-                {debt > 0 ? debt.toLocaleString() : tDebt}
+          {/* COMPACT WHITE BODY: Time + Note + Financial badge */}
+          <div className="flex-1 px-2 py-1 flex flex-col justify-between min-w-0 min-h-0 bg-white dark:bg-[#1E293B]">
+            <div className="flex items-center justify-between gap-1 min-w-0">
+              <span className="font-mono text-[10.5px] font-semibold text-slate-600 dark:text-slate-300 truncate leading-tight">
+                {isNarrow ? startTimeStr : `${startTimeStr}–${endTimeStr}`}
               </span>
-            ) : isFullyPaid ? (
-              <span className="px-1 py-[1px] rounded font-black text-[8.5px] bg-emerald-50 dark:bg-emerald-950/70 text-emerald-600 dark:text-emerald-400 shrink-0 border border-emerald-200 dark:border-emerald-900/60">
-                ✓ {paid.toLocaleString()}
+              {hasDebt ? (
+                <span className="px-1 py-[1px] rounded font-black text-[8.5px] bg-rose-50 dark:bg-rose-950/70 text-rose-600 dark:text-rose-400 shrink-0 border border-rose-200 dark:border-rose-900/60">
+                  {debt > 0 ? debt.toLocaleString() : tDebt}
+                </span>
+              ) : isFullyPaid ? (
+                <span className="px-1 py-[1px] rounded font-black text-[8.5px] bg-emerald-50 dark:bg-emerald-950/70 text-emerald-600 dark:text-emerald-400 shrink-0 border border-emerald-200 dark:border-emerald-900/60">
+                  ✓ {paid.toLocaleString()}
+                </span>
+              ) : price > 0 ? (
+                <span className="px-1 py-[1px] rounded font-bold text-[8.5px] bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400 shrink-0">
+                  {price.toLocaleString()}
+                </span>
+              ) : null}
+            </div>
+            {noteText && (
+              <span className="truncate text-[10.5px] font-normal text-slate-600 dark:text-slate-300 leading-tight">
+                {noteText}
               </span>
-            ) : price > 0 ? (
-              <span className="px-1 py-[1px] rounded font-bold text-[8.5px] bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400 shrink-0">
-                {price.toLocaleString()}
-              </span>
-            ) : null}
+            )}
           </div>
         </>
       ) : (
         <>
-          {/* 1. COLORED TOP HEADER: Time + Status icon, Patient Name below, Phone below */}
+          {/* 1. SOFT COLORED TOP HEADER: Patient Name + Status Icon (no phone number) */}
           <div
-            className="px-2 py-1.5 shrink-0 flex flex-col gap-0.5 min-w-0"
+            className="px-2.5 py-1.5 shrink-0 flex items-center justify-between gap-1.5 min-w-0"
             style={{ backgroundColor: docColor, color: headerFg }}
           >
-            {/* Row 1: Time on left, Status Icon only on right */}
-            <div className="flex items-center justify-between gap-1 min-w-0">
-              <span className={`flex items-center gap-1 font-mono text-[10px] font-bold truncate leading-none ${isDarkTextHeader ? 'text-slate-900/85' : 'text-white/95'}`}>
-                {!isNarrow && <Clock className="w-2.5 h-2.5 shrink-0 opacity-85" />}
-                <span className="truncate">{isNarrow ? startTimeStr : `${startTimeStr}–${endTimeStr}`}</span>
-              </span>
-
+            <h4 className="font-semibold text-[13px] sm:text-[14px] leading-tight truncate tracking-tight">
+              {displayName}
+            </h4>
+            <div className="flex items-center gap-1 shrink-0">
+              {Boolean(noteText) && (
+                <span title={noteText} className={`shrink-0 ${isDarkTextHeader ? 'text-slate-900/75' : 'text-white/90'}`}>
+                  <MessageSquare className="w-3 h-3" />
+                </span>
+              )}
               <div
                 className="w-4 h-4 rounded-full bg-white/95 flex items-center justify-center shrink-0 shadow-2xs"
                 title={`${tk('appointment_status_label')}: ${statusLabel}`}
@@ -347,33 +345,17 @@ export default function AppointmentCard({
                 <StatusIcon className="w-2.5 h-2.5" style={{ color: statusCfg.color }} />
               </div>
             </div>
-
-            {/* Row 2: Patient Name (full or smart shortened surname) + SMS icon */}
-            <div className="flex items-center justify-between gap-1 min-w-0">
-              <h4 className="font-black text-[12px] sm:text-[12.5px] leading-tight truncate tracking-tight">
-                {displayName}
-              </h4>
-              {appointment.sms_sent && (
-                <span title="SMS yuborilgan" className={`shrink-0 ${isDarkTextHeader ? 'text-slate-900/80' : 'text-white/90'}`}>
-                  <MessageSquare className="w-3 h-3" />
-                </span>
-              )}
-            </div>
-
-            {/* Row 3: Phone Number underneath */}
-            {appointment.patient_phone && (
-              <div className={`font-mono text-[10px] font-semibold leading-tight truncate ${isDarkTextHeader ? 'text-slate-900/80' : 'text-white/90'}`}>
-                {appointment.patient_phone}
-              </div>
-            )}
           </div>
 
-          {/* 2. WHITE BODY: Izoh (Comment/Procedure) + Financial Chip (only when > 0) */}
+          {/* 2. WHITE BODY: Time, Izoh (Comment/Procedure), Financial Chip */}
           <div className="flex-1 px-2.5 py-1.5 flex flex-col justify-between min-w-0 min-h-0 bg-white dark:bg-[#1E293B]">
-            <div className="min-w-0 overflow-hidden">
+            <div className="min-w-0 overflow-hidden space-y-0.5">
+              <div className="font-mono text-[11px] font-semibold text-slate-700 dark:text-slate-200 leading-tight truncate">
+                {isNarrow ? startTimeStr : `${startTimeStr}–${endTimeStr}`}
+              </div>
               {noteText ? (
                 <p
-                  className={`text-[11px] font-medium text-slate-700 dark:text-slate-200 leading-snug ${
+                  className={`text-[11px] font-normal text-slate-600 dark:text-slate-300 leading-snug ${
                     isLarge ? 'line-clamp-4' : isMedium ? 'line-clamp-2' : 'truncate'
                   }`}
                 >

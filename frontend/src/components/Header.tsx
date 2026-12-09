@@ -18,14 +18,21 @@ import {
   User,
   Building2,
   MapPin,
-  Check
+  Check,
+  Clock,
+  XCircle,
+  AlertCircle,
+  MessageSquare,
+  Send,
+  CreditCard
 } from 'lucide-react';
 import { clinicApi } from '../lib/api';
-import { Patient, Appointment } from '../lib/types';
+import { Patient, Appointment, ClinicNotification } from '../lib/types';
 import { useAuth, UserRole } from '../lib/auth';
 import { useI18n, Language } from '../lib/i18n';
 import { useTheme } from '../lib/theme';
 import { useBranch } from '../lib/branchContext';
+import { useRealtimeSync } from '../lib/realtime';
 
 interface HeaderProps {
   onOpenNewPatient?: () => void;
@@ -50,6 +57,145 @@ export default function Header({ onOpenNewPatient, onSelectToday }: HeaderProps)
   const [showProfileMenu, setShowProfileMenu] = useState(false);
   const [showLangMenu, setShowLangMenu] = useState(false);
   const [showBranchDropdown, setShowBranchDropdown] = useState(false);
+  const [notifications, setNotifications] = useState<ClinicNotification[]>([]);
+  const [readNotifIds, setReadNotifIds] = useState<string[]>([]);
+  const [notifLoading, setNotifLoading] = useState(false);
+
+  const notifStorageKey = `32desk_notif_read:${user?.clinicId || 'none'}:${user?.id || 'anon'}`;
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    try {
+      const raw = localStorage.getItem(notifStorageKey);
+      const parsed = raw ? JSON.parse(raw) : [];
+      setReadNotifIds(Array.isArray(parsed) ? parsed : []);
+    } catch {
+      setReadNotifIds([]);
+    }
+  }, [notifStorageKey]);
+
+  const loadNotifications = React.useCallback(async () => {
+    if (!user?.clinicId) {
+      setNotifications([]);
+      return;
+    }
+    setNotifLoading(true);
+    try {
+      const list = await clinicApi.getNotifications(currentBranchId ?? undefined);
+      setNotifications(list);
+    } finally {
+      setNotifLoading(false);
+    }
+  }, [user?.clinicId, currentBranchId]);
+
+  useEffect(() => {
+    void loadNotifications();
+  }, [loadNotifications]);
+
+  useRealtimeSync(['appointments', 'patients'], () => {
+    void loadNotifications();
+  }, Boolean(user?.clinicId));
+
+  const persistReadIds = (nextIds: string[]) => {
+    const trimmed = Array.from(new Set(nextIds)).slice(-200);
+    setReadNotifIds(trimmed);
+    if (typeof window !== 'undefined') {
+      try {
+        localStorage.setItem(notifStorageKey, JSON.stringify(trimmed));
+      } catch {}
+    }
+  };
+
+  const unreadNotifications = notifications.filter((n) => !readNotifIds.includes(n.id));
+
+  const handleClearNotifications = () => {
+    persistReadIds([...readNotifIds, ...notifications.map((n) => n.id)]);
+  };
+
+  const handleDismissOne = (id: string) => {
+    persistReadIds([...readNotifIds, id]);
+  };
+
+  const formatNotifMeta = (item: ClinicNotification) => {
+    const parts: string[] = [];
+    if (item.patient_name) parts.push(item.patient_name);
+    if (item.time_label) parts.push(item.time_label);
+    if (item.doctor_name) parts.push(item.doctor_name);
+    const head = parts.join(' • ');
+    if (item.message) {
+      return head ? `${head} — «${item.message}»` : item.message;
+    }
+    return head;
+  };
+
+  const getNotifTitleAndStyle = (kind: string) => {
+    const isRu = language === 'ru';
+    const isEn = language === 'en';
+    switch (kind) {
+      case 'confirmed':
+        return {
+          title: isRu ? 'Приём подтверждён' : isEn ? 'Appointment confirmed' : 'Qabul tasdiqlandi',
+          box: 'bg-emerald-50/80 dark:bg-emerald-950/40 border-emerald-200/80 dark:border-emerald-900',
+          icon: <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" />,
+        };
+      case 'late':
+        return {
+          title: isRu ? 'Пациент опаздывает' : isEn ? 'Patient running late' : 'Bemor kechikmoqda',
+          box: 'bg-orange-50/80 dark:bg-orange-950/40 border-orange-200/80 dark:border-orange-900',
+          icon: <Clock className="w-4 h-4 text-orange-600 dark:text-orange-400 shrink-0 mt-0.5" />,
+        };
+      case 'cancelled':
+      case 'no_show':
+        return {
+          title:
+            kind === 'no_show'
+              ? isRu ? 'Не явился (Келмади)' : isEn ? 'No show' : 'Kelmadi'
+              : isRu ? 'Приём отменён' : isEn ? 'Appointment cancelled' : 'Qabul bekor qilindi',
+          box: 'bg-rose-50/80 dark:bg-rose-950/40 border-rose-200/80 dark:border-rose-900',
+          icon: <XCircle className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0 mt-0.5" />,
+        };
+      case 'reschedule':
+      case 'human_requested':
+        return {
+          title:
+            kind === 'human_requested'
+              ? isRu ? 'Telegram: нужен оператор' : isEn ? 'Telegram: operator needed' : 'Telegram: operator kerak'
+              : isRu ? 'Запрос на перенос' : isEn ? 'Reschedule request' : 'Vaqtini ko‘chirish so‘rovi',
+          box: 'bg-amber-50/80 dark:bg-amber-950/40 border-amber-200/80 dark:border-amber-900',
+          icon: <AlertCircle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />,
+        };
+      case 'waiting_bill':
+        return {
+          title: isRu ? 'Ожидает расчёт' : isEn ? 'Waiting for bill' : 'Hisob kutilmoqda',
+          box: 'bg-purple-50/80 dark:bg-purple-950/40 border-purple-200/80 dark:border-purple-900',
+          icon: <CreditCard className="w-4 h-4 text-purple-600 dark:text-purple-400 shrink-0 mt-0.5" />,
+        };
+      case 'telegram_reply':
+        return {
+          title: isRu ? 'Сообщение в Telegram' : isEn ? 'Telegram message' : 'Telegram xabar',
+          box: 'bg-sky-50/80 dark:bg-sky-950/40 border-sky-200/80 dark:border-sky-900',
+          icon: <MessageSquare className="w-4 h-4 text-sky-600 dark:text-sky-400 shrink-0 mt-0.5" />,
+        };
+      case 'telegram_reminder':
+        return {
+          title: isRu ? 'Telegram напоминание' : isEn ? 'Telegram reminder sent' : 'Telegram eslatma yuborildi',
+          box: 'bg-blue-50/80 dark:bg-blue-950/40 border-blue-200/80 dark:border-blue-900',
+          icon: <Send className="w-4 h-4 text-blue-600 dark:text-blue-400 shrink-0 mt-0.5" />,
+        };
+      case 'sms_sent':
+        return {
+          title: isRu ? 'SMS уведомление' : isEn ? 'SMS notification' : 'SMS xabarnoma',
+          box: 'bg-teal-50/80 dark:bg-teal-950/40 border-teal-200/80 dark:border-teal-900',
+          icon: <Send className="w-4 h-4 text-teal-600 dark:text-teal-400 shrink-0 mt-0.5" />,
+        };
+      default:
+        return {
+          title: isRu ? 'Новая запись' : isEn ? 'New appointment' : 'Yangi qabul',
+          box: 'bg-blue-50/80 dark:bg-blue-950/40 border-blue-200/80 dark:border-blue-900',
+          icon: <Calendar className="w-4 h-4 text-blue-600 dark:text-blue-400 shrink-0 mt-0.5" />,
+        };
+    }
+  };
 
   const searchRef = useRef<HTMLDivElement>(null);
   const notifRef = useRef<HTMLDivElement>(null);
@@ -349,37 +495,93 @@ export default function Header({ onOpenNewPatient, onSelectToday }: HeaderProps)
           )}
         </div>
 
-        {/* Bell Notifications */}
+        {/* Bell Notifications (Real, clinic-scoped) */}
         <div className="relative" ref={notifRef}>
           <button
-            onClick={() => setShowNotifications(!showNotifications)}
-            className="p-2 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300 rounded-lg transition relative"
+            type="button"
+            onClick={() => {
+              const next = !showNotifications;
+              setShowNotifications(next);
+              if (next) void loadNotifications();
+            }}
+            className="p-2 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300 rounded-lg transition relative cursor-pointer"
             title={t.notifications}
           >
             <Bell className="w-4 h-4" />
-            <span className="absolute top-1 right-1 w-2 h-2 bg-rose-500 rounded-full ring-2 ring-white dark:ring-slate-900"></span>
+            {unreadNotifications.length > 0 && (
+              <span className="absolute -top-0.5 -right-0.5 min-w-[16px] h-4 px-1 bg-rose-500 text-white text-[9px] font-black rounded-full flex items-center justify-center ring-2 ring-white dark:ring-slate-900">
+                {unreadNotifications.length > 9 ? '9+' : unreadNotifications.length}
+              </span>
+            )}
           </button>
 
           {showNotifications && (
-            <div className="absolute right-0 mt-2 w-80 bg-white dark:bg-slate-900 rounded-2xl shadow-2xl border border-slate-200 dark:border-slate-800 p-3 z-50 animate-in fade-in text-xs">
+            <div className="absolute right-0 mt-2 w-80 sm:w-96 bg-white dark:bg-slate-900 rounded-2xl shadow-2xl border border-slate-200 dark:border-slate-800 p-3 z-50 animate-in fade-in text-xs">
               <div className="flex items-center justify-between pb-2 mb-2 border-b border-slate-100 dark:border-slate-800">
-                <span className="font-bold text-slate-800 dark:text-white">{t.notifications}</span>
-                <span className="text-[10px] text-blue-600 dark:text-sky-400 font-semibold cursor-pointer">
-                  {tr('headerx.clear')}
-                </span>
-              </div>
-              <div className="space-y-2">
-                <div className="p-2 bg-emerald-50 dark:bg-emerald-950/40 rounded-xl border border-emerald-100 dark:border-emerald-900 flex items-start space-x-2">
-                  <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 flex-shrink-0 mt-0.5" />
-                  <div>
-                    <p className="font-semibold text-slate-800 dark:text-slate-200">
-                      {tr('headerx.smsConfirmation')}
-                    </p>
-                    <p className="text-[11px] text-slate-600 dark:text-slate-400">
-                      {tr('headerx.patientLilyaGafarovaConfirmedAppoi')}
-                    </p>
-                  </div>
+                <div className="flex items-center gap-1.5">
+                  <span className="font-bold text-slate-800 dark:text-white">{t.notifications}</span>
+                  {unreadNotifications.length > 0 && (
+                    <span className="px-1.5 py-0.5 rounded-full bg-rose-100 dark:bg-rose-950/60 text-rose-600 dark:text-rose-400 text-[10px] font-bold">
+                      {unreadNotifications.length}
+                    </span>
+                  )}
                 </div>
+                {unreadNotifications.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={handleClearNotifications}
+                    className="text-[10px] text-blue-600 dark:text-sky-400 hover:underline font-semibold cursor-pointer"
+                  >
+                    {tr('headerx.clear')}
+                  </button>
+                )}
+              </div>
+
+              <div className="space-y-1.5 max-h-80 overflow-y-auto pr-0.5">
+                {notifLoading && unreadNotifications.length === 0 ? (
+                  <div className="py-6 text-center text-slate-400 text-[11px]">...</div>
+                ) : unreadNotifications.length === 0 ? (
+                  <div className="py-6 text-center text-slate-400 text-[11px]">
+                    {language === 'ru'
+                      ? 'Пока нет новых уведомлений'
+                      : language === 'en'
+                      ? 'No new notifications'
+                      : 'Hozircha yangi xabarnomalar yo‘q'}
+                  </div>
+                ) : (
+                  unreadNotifications.map((item) => {
+                    const ui = getNotifTitleAndStyle(item.kind);
+                    const href = item.patient_id ? `/patients/${item.patient_id}` : '/';
+                    return (
+                      <Link
+                        key={item.id}
+                        href={href}
+                        onClick={() => {
+                          handleDismissOne(item.id);
+                          setShowNotifications(false);
+                        }}
+                        className={`p-2 rounded-xl border flex items-start gap-2 transition hover:brightness-95 dark:hover:brightness-110 ${ui.box}`}
+                      >
+                        {ui.icon}
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center justify-between gap-2">
+                            <p className="font-semibold text-slate-800 dark:text-slate-100 truncate">
+                              {ui.title}
+                            </p>
+                            {item.timestamp && (
+                              <span className="text-[9.5px] text-slate-400 shrink-0 font-mono">
+                                {new Date(item.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                              </span>
+                            )}
+                          </div>
+                          <p className="text-[11px] text-slate-600 dark:text-slate-300 line-clamp-2 mt-0.5">
+                            {formatNotifMeta(item)}
+                          </p>
+                        </div>
+                      </Link>
+                    );
+                  })
+                )}
               </div>
             </div>
           )}

@@ -29,7 +29,7 @@ import {
 interface NewAppointmentModalProps {
   isOpen: boolean;
   onClose: () => void;
-  onSave: (appointmentData: Partial<Appointment>) => void;
+  onSave: (appointmentData: Partial<Appointment> & { _markOldAsNoShow?: boolean; _extraDoctorIds?: number[] }) => void;
   employees: Employee[];
   patients: Patient[];
   appointments?: Appointment[];
@@ -38,6 +38,9 @@ interface NewAppointmentModalProps {
   defaultDurationMinutes?: number;
   selectedDate?: string;
   presetPatient?: Patient | null;
+  presetPatientName?: string;
+  presetPatientPhone?: string;
+  presetNote?: string;
   appointmentToEdit?: Appointment | null;
   branchId?: number;
   branchName?: string;
@@ -119,6 +122,9 @@ export default function NewAppointmentModal({
   defaultDurationMinutes,
   selectedDate,
   presetPatient,
+  presetPatientName,
+  presetPatientPhone,
+  presetNote,
   appointmentToEdit,
   branchId,
   branchName
@@ -136,6 +142,8 @@ export default function NewAppointmentModal({
 
   // Appointment details
   const [selectedDoctorId, setSelectedDoctorId] = useState<number>(defaultDoctorId || employees[0]?.id || 1);
+  const [extraDoctorIds, setExtraDoctorIds] = useState<number[]>([]);
+  const [showMultiDoctors, setShowMultiDoctors] = useState(false);
   const [serviceName, setServiceName] = useState('');
   const [servicePrice, setServicePrice] = useState<number>(0);
   const [appointmentDate, setAppointmentDate] = useState<string>(selectedDate || getLocalDateStr());
@@ -226,12 +234,14 @@ export default function NewAppointmentModal({
     const initDate = selectedDate || getLocalDateStr();
     setAppointmentDate(initDate);
     setInitialDate(initDate);
-    setSearchPatientText(presetPatient ? presetPatient.full_name : '');
+    setSearchPatientText(presetPatient ? presetPatient.full_name : (presetPatientName || ''));
     setSelectedPatient(presetPatient || null);
     setServiceLang(presetPatient?.service_lang || 'uz');
-    setInlinePhone('+998 ');
+    setInlinePhone(presetPatient ? '+998 ' : (presetPatientPhone || '+998 '));
     setInlineGender('Мужчина');
     setSelectedDoctorId(defaultDoctorId || employees[0]?.id || 1);
+    setExtraDoctorIds([]);
+    setShowMultiDoctors(false);
     setServiceName('');
     setServicePrice(0);
     const initDur = defaultDurationMinutes || 60;
@@ -240,7 +250,7 @@ export default function NewAppointmentModal({
     setDurationStep(initDur % 30 !== 0 ? 15 : 30);
     setWorkplace('');
     setDontNotify(false);
-    setTreatmentNote('');
+    setTreatmentNote(presetNote || '');
     setAddedServices([]);
     setShowServiceNaryad(false);
 
@@ -427,16 +437,20 @@ export default function NewAppointmentModal({
     );
   }, [isOpen, appointments, selectedDoctorId, baseDateStr, startTime, durationMinutes, appointmentToEdit]);
 
-  // Prevent the same patient from being double-booked at the same overlapping time
-  const patientOverlap = useMemo(() => {
-    if (!isOpen) return false;
+  // Prevent the same patient from being double-booked with the SAME doctor at overlapping time,
+  // while allowing 1 patient to book multiple DIFFERENT doctors concurrently at the same time.
+  const { patientOverlap, otherDoctorConflicts } = useMemo(() => {
+    if (!isOpen) return { patientOverlap: false, otherDoctorConflicts: [] as Appointment[] };
     const pid = selectedPatient?.id || appointmentToEdit?.patient || null;
     const typedName = (selectedPatient ? selectedPatient.full_name : searchPatientText).trim().toLowerCase();
-    if (!pid && !typedName) return false;
+    if (!pid && !typedName) return { patientOverlap: false, otherDoctorConflicts: [] as Appointment[] };
     const startMs = new Date(`${baseDateStr}T${startTime}:00`).getTime();
     const endMs = startMs + (durationMinutes || 60) * 60000;
-    if (Number.isNaN(startMs) || Number.isNaN(endMs) || endMs <= startMs) return false;
-    return appointments.some((a) => {
+    if (Number.isNaN(startMs) || Number.isNaN(endMs) || endMs <= startMs) {
+      return { patientOverlap: false, otherDoctorConflicts: [] as Appointment[] };
+    }
+    const targetDoctorIds = new Set<number>([selectedDoctorId, ...extraDoctorIds]);
+    const overlapping = appointments.filter((a) => {
       if (appointmentToEdit && a.id === appointmentToEdit.id) return false;
       if (a.status === 'cancelled' || a.status === 'no_show' || a.status === 'blocked') return false;
       const aStart = new Date(a.start_time).getTime();
@@ -446,7 +460,10 @@ export default function NewAppointmentModal({
       if (!pid && typedName && (a.patient_name || '').trim().toLowerCase() === typedName) return true;
       return false;
     });
-  }, [isOpen, appointments, selectedPatient, searchPatientText, appointmentToEdit, baseDateStr, startTime, durationMinutes]);
+    const sameDoc = overlapping.some((a) => targetDoctorIds.has(a.doctor));
+    const otherDocs = overlapping.filter((a) => !targetDoctorIds.has(a.doctor));
+    return { patientOverlap: sameDoc, otherDoctorConflicts: otherDocs };
+  }, [isOpen, appointments, selectedPatient, searchPatientText, appointmentToEdit, baseDateStr, startTime, durationMinutes, selectedDoctorId, extraDoctorIds]);
 
   const handleSelectPatient = (patient: Patient) => {
     setSelectedPatient(patient);
@@ -560,6 +577,7 @@ export default function NewAppointmentModal({
     onSave({
       ...(appointmentToEdit ? { id: appointmentToEdit.id } : {}),
       ...(isSameDayOrPastReschedule ? { _markOldAsNoShow: true } : {}),
+      ...(!appointmentToEdit && extraDoctorIds.length > 0 ? { _extraDoctorIds: extraDoctorIds } : {}),
       patient: patientId,
       patient_name: patientName,
       patient_phone: patientPhone,
@@ -841,7 +859,9 @@ export default function NewAppointmentModal({
                 <select
                   value={selectedDoctorId}
                   onChange={(e) => {
-                    setSelectedDoctorId(Number(e.target.value));
+                    const nextId = Number(e.target.value);
+                    setSelectedDoctorId(nextId);
+                    setExtraDoctorIds((prev) => prev.filter((id) => id !== nextId));
                     setAddedServices([]);
                   }}
                   className="w-full text-sm p-2.5 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl outline-none focus:border-blue-500 text-slate-900 dark:text-white"
@@ -1044,16 +1064,85 @@ export default function NewAppointmentModal({
               </div>
             </div>
 
-            {/* Overlap status notice (1/2 concurrent info or 2/2 max-limit error) */}
+            {/* Optional Multi-Doctor Concurrent Booking (1 patient with 2–4 doctors at the same time) */}
+            {!appointmentToEdit && doctors.length > 1 && (
+              <div className="space-y-2">
+                <button
+                  type="button"
+                  onClick={() => setShowMultiDoctors((prev) => !prev)}
+                  className="inline-flex items-center gap-1.5 text-xs font-bold text-blue-600 dark:text-sky-400 hover:text-blue-700 cursor-pointer"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>
+                    {language === 'ru'
+                      ? `Добавить ещё врачей на это же время${extraDoctorIds.length > 0 ? ` (+${extraDoctorIds.length})` : ''}`
+                      : language === 'en'
+                      ? `Book additional doctors at this time${extraDoctorIds.length > 0 ? ` (+${extraDoctorIds.length})` : ''}`
+                      : `Shu vaqtga yana shifokor qo‘shish${extraDoctorIds.length > 0 ? ` (+${extraDoctorIds.length})` : ''}`}
+                  </span>
+                </button>
+                {(showMultiDoctors || extraDoctorIds.length > 0) && (
+                  <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700 flex flex-wrap gap-1.5">
+                    {doctors
+                      .filter((d) => d.id !== selectedDoctorId)
+                      .map((doc) => {
+                        const startMs = new Date(`${baseDateStr}T${startTime}:00`).getTime();
+                        const endMs = startMs + (durationMinutes || 60) * 60000;
+                        const docOv = checkDoctorOverlapLimit(appointments, doc.id, startMs, endMs);
+                        const checked = extraDoctorIds.includes(doc.id);
+                        const disabled = !docOv.allowed && !checked;
+                        return (
+                          <button
+                            key={doc.id}
+                            type="button"
+                            disabled={disabled}
+                            onClick={() => {
+                              setExtraDoctorIds((prev) =>
+                                prev.includes(doc.id) ? prev.filter((id) => id !== doc.id) : [...prev, doc.id]
+                              );
+                            }}
+                            className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold border transition cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed ${
+                              checked
+                                ? 'bg-blue-600 text-white border-blue-600 shadow-2xs'
+                                : 'bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:border-blue-400'
+                            }`}
+                          >
+                            <span
+                              className="w-2 h-2 rounded-full shrink-0"
+                              style={{ backgroundColor: checked ? '#FFFFFF' : (doc.color || '#0EA5E9') }}
+                            />
+                            <span className="truncate max-w-[140px]">{doc.full_name}</span>
+                            {disabled && <span className="text-[10px] font-mono opacity-80">{docOv.hasBlocked ? '🔒' : '2/2'}</span>}
+                          </button>
+                        );
+                      })}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* Overlap status notice (same-doctor block vs multi-doctor info) */}
+            {otherDoctorConflicts.length > 0 && !patientOverlap && (
+              <div className="px-3.5 py-2 rounded-xl bg-sky-50 dark:bg-sky-950/40 border border-sky-200 dark:border-sky-800 text-sky-800 dark:text-sky-200 text-xs font-medium flex items-center gap-2">
+                <Check className="w-4 h-4 shrink-0 text-sky-600" />
+                <span>
+                  {language === 'ru'
+                    ? `Пациент уже записан на это время к другому врачу (${otherDoctorConflicts.map((a) => a.doctor_name || 'Врач').join(', ')}) — параллельная запись к другим врачам разрешена.`
+                    : language === 'en'
+                    ? `Patient already has a visit at this time with another doctor (${otherDoctorConflicts.map((a) => a.doctor_name || 'Doctor').join(', ')}) — concurrent multi-doctor booking is allowed.`
+                    : `Bemor shu vaqtda boshqa shifokorda ham yozilgan (${otherDoctorConflicts.map((a) => a.doctor_name || 'Shifokor').join(', ')}) — bir nechta shifokorga parallel yozish mumkin.`}
+                </span>
+              </div>
+            )}
             {patientOverlap && (
               <div className="px-3.5 py-2.5 rounded-xl bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300 text-xs font-semibold flex items-center gap-2">
                 <AlertTriangle className="w-4 h-4 shrink-0" />
                 <span>
                   {language === 'ru'
-                    ? 'Этот пациент уже записан на это время.'
+                    ? 'Этот пациент уже записан к выбранному врачу на это время.'
                     : language === 'en'
-                    ? 'This patient already has an appointment at this time.'
-                    : 'Bu bemor ushbu vaqtda allaqachon boshqa qabulga yozilgan.'}
+                    ? 'This patient is already booked with the selected doctor at this time.'
+                    : 'Bu bemor ushbu shifokorda bu vaqtga allaqachon yozilgan.'}
                 </span>
               </div>
             )}

@@ -692,3 +692,30 @@ export interface DashboardStats {
     appointments_count: number;
   }[];
 }
+
+export interface ClinicNotification {
+  id: string;
+  kind:
+    | 'confirmed'
+    | 'late'
+    | 'cancelled'
+    | 'no_show'
+    | 'waiting_bill'
+    | 'reschedule'
+    | 'new'
+    | 'human_requested'
+    | 'telegram_reply'
+    | 'telegram_reminder'
+    | 'sms_sent'
+    | string;
+  source: 'appointment' | 'telegram' | 'sms' | string;
+  patient_id?: number | null;
+  appointment_id?: number | null;
+  patient_name: string;
+  phone?: string;
+  doctor_name?: string;
+  time_label?: string;
+  message?: string;
+  status?: string;
+  timestamp: string;
+}

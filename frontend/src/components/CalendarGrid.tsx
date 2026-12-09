@@ -4,7 +4,7 @@ import React, { useState, useMemo } from 'react';
 import { Employee, Appointment, WorkplaceItem } from '../lib/types';
 import AppointmentCard from './AppointmentCard';
 import MiniCalendarPicker, { formatCalendarDate } from './MiniCalendarPicker';
-import { computeColumnCardLayouts, CardLaneLayout } from '../lib/appointmentOverlap';
+import { computeColumnCardLayouts, CardLaneLayout, softenCalendarColor } from '../lib/appointmentOverlap';
 import { useI18n } from '../lib/i18n';
 import { useAuth } from '../lib/auth';
 import { clinicApi } from '../lib/api';
@@ -13,9 +13,9 @@ import {
   ChevronRight,
   ChevronDown,
   Calendar,
-  Printer,
+  BookOpen,
+  Check,
   Maximize2,
-  SlidersHorizontal,
   Clock,
   User,
   Armchair,
@@ -35,10 +35,13 @@ interface CalendarGridProps {
   employees: Employee[];
   appointments: Appointment[];
   onSelectAppointment: (apt: Appointment, rect?: DOMRect) => void;
-  onSlotClick: (doctorId: number, timeStr: string, durationMinutes?: number) => void;
+  onSlotClick: (doctorId: number, timeStr: string, durationMinutes?: number, targetDate?: Date) => void;
   onBlockTimeClick?: (doctorId: number, startTime: string, endTime: string, durationMinutes: number) => void;
   workplaces?: WorkplaceItem[];
   currentBranchId?: number | null;
+  isWaitingOpen?: boolean;
+  waitingCount?: number;
+  onToggleWaiting?: () => void;
 }
 
 export default function CalendarGrid({
@@ -50,7 +53,10 @@ export default function CalendarGrid({
   onSlotClick,
   onBlockTimeClick,
   workplaces = [],
-  currentBranchId = null
+  currentBranchId = null,
+  isWaitingOpen = false,
+  waitingCount = 0,
+  onToggleWaiting
 }: CalendarGridProps) {
   const { t, language, tr } = useI18n();
   const { user } = useAuth();
@@ -229,13 +235,36 @@ export default function CalendarGrid({
   const allDoctors = employees.filter(isClinicalStaff);
   // KUN ko'rinishida tanlangan sanada ishlamaydigan shifokor ustuni chiqarilmaydi.
   // Lekin o'sha kuni qabuli bor bo'lsa (ma'lumot nomuvofiqligi) — baribir ko'rsatamiz.
+  // Xodimlar bo'yicha filter popover: null = barcha shifokorlar tanlangan, number[] = aniq tanlanganlar
+  const [selectedDoctorIds, setSelectedDoctorIds] = useState<number[] | null>(null);
+  const [isEmployeeFilterOpen, setIsEmployeeFilterOpen] = useState(false);
+  const employeeFilterRef = React.useRef<HTMLDivElement>(null);
+
+  React.useEffect(() => {
+    if (!isEmployeeFilterOpen) return;
+    const handleOutside = (e: MouseEvent) => {
+      if (employeeFilterRef.current && !employeeFilterRef.current.contains(e.target as Node)) {
+        setIsEmployeeFilterOpen(false);
+      }
+    };
+    const handleEsc = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setIsEmployeeFilterOpen(false);
+    };
+    document.addEventListener('mousedown', handleOutside);
+    document.addEventListener('keydown', handleEsc);
+    return () => {
+      document.removeEventListener('mousedown', handleOutside);
+      document.removeEventListener('keydown', handleEsc);
+    };
+  }, [isEmployeeFilterOpen]);
+
   const rawDoctors = viewMode === 'day'
     ? allDoctors.filter((d) =>
         isDoctorWorkingOn(d, currentDate) ||
         appointments.some((a) => a.doctor === d.id && sameDay(new Date(a.start_time), currentDate))
       )
     : allDoctors;
-  const doctors = useMemo(() => {
+  const allOrderedDoctors = useMemo(() => {
     const branchSort = (a: Employee, b: Employee) => {
       const aBranch = a.branch_name || (typeof a.branch === 'object' ? (a.branch as any)?.name : '') || 'Boshqa';
       const bBranch = b.branch_name || (typeof b.branch === 'object' ? (b.branch as any)?.name : '') || 'Boshqa';
@@ -254,6 +283,13 @@ export default function CalendarGrid({
     }
     return base.sort(branchSort);
   }, [rawDoctors, doctorOrder]);
+
+  // Tanlangan xodimlar (Xodimlar bo'yicha modal/popoverdan filtrlanganda)
+  const doctors = useMemo(() => {
+    if (selectedDoctorIds === null) return allOrderedDoctors;
+    const idSet = new Set(selectedDoctorIds);
+    return allOrderedDoctors.filter((d) => idSet.has(d.id));
+  }, [allOrderedDoctors, selectedDoctorIds]);
 
   // Ustunni boshqa ustun ustiga tashlaganda tartibni yangilab, akkauntga saqlaymiz
   const reorderable = viewMode === 'day' && groupMode === 'employees';
@@ -399,30 +435,32 @@ export default function CalendarGrid({
           style.minHeight = '74px';
         }
       } else if (totalLanes === 2) {
+        // 2 ta bemor ustma-ust tushganda ham o'ng tomonda + uchun 22px bo'sh joy qoldirish
         if (lane === 0) {
           style.left = '3px';
           style.right = 'auto';
-          style.width = 'calc(56% - 4px)';
+          style.width = 'calc((100% - 25px) * 0.56)';
           style.zIndex = 11;
-        } else if (isLastCol) {
-          style.right = '3px';
-          style.left = 'auto';
-          style.width = 'calc(58% - 4px)';
-          style.zIndex = 13;
         } else {
-          style.left = '42%';
+          style.left = 'calc(3px + (100% - 25px) * 0.44)';
           style.right = 'auto';
-          style.width = 'calc(58% - 5px)';
+          style.width = 'calc((100% - 25px) * 0.56)';
           style.zIndex = 13;
         }
       } else {
-        style.left = `calc(${(lane / totalLanes) * 100}% + 2px)`;
+        style.left = `calc(3px + (100% - 25px) * ${lane / totalLanes})`;
         style.right = 'auto';
-        style.width = `calc(${100 / totalLanes}% - 4px)`;
+        style.width = `calc((100% - 25px) / ${totalLanes} - 2px)`;
       }
-    } else if (isHovered && diffMinutes <= 20) {
-      style.height = 'auto';
-      style.minHeight = '74px';
+    } else {
+      // Hover bo'lganda kartochka + joyini ham yopib to'liq kenglikda ko'rinadi
+      style.left = '3px';
+      style.right = 'auto';
+      style.width = isHovered ? 'calc(100% - 6px)' : 'calc(100% - 25px)';
+      if (isHovered && diffMinutes <= 20) {
+        style.height = 'auto';
+        style.minHeight = '74px';
+      }
     }
 
     return style;
@@ -509,6 +547,14 @@ export default function CalendarGrid({
     perApptColor?: boolean;
   }
 
+  const selectedDoctorSet = useMemo(
+    () => (selectedDoctorIds === null ? null : new Set(selectedDoctorIds)),
+    [selectedDoctorIds]
+  );
+  const singleFilteredDoctorId = selectedDoctorIds && selectedDoctorIds.length === 1 ? selectedDoctorIds[0] : null;
+  const isSlotSelectedDateFiltered = (a: Appointment) =>
+    !selectedDoctorSet || selectedDoctorSet.has(a.doctor);
+
   const gridCols: GridCol[] =
     viewMode === 'day'
       ? columns.map((col) => ({
@@ -534,14 +580,21 @@ export default function CalendarGrid({
           key: d.toISOString(),
           headerTop: d.toLocaleDateString(localeMap[language] || 'ru-RU', { weekday: 'short' }),
           headerSub: d.toLocaleDateString(localeMap[language] || 'ru-RU', { day: 'numeric', month: 'short' }),
-          color: '#3B82F6',
-          appts: appointments.filter((a) => isSameDay(aptDate(a), d)),
-          onSlot: () => {
-            onDateChange(new Date(d));
-            setViewMode('day');
+          color: singleFilteredDoctorId
+            ? (allOrderedDoctors.find((doc) => doc.id === singleFilteredDoctorId)?.color || '#3B82F6')
+            : '#3B82F6',
+          doctorId: singleFilteredDoctorId || undefined,
+          appts: appointments.filter((a) => isSameDay(aptDate(a), d) && isSlotSelectedDateFiltered(a)),
+          onSlot: (time: string) => {
+            if (singleFilteredDoctorId) {
+              onSlotClick(singleFilteredDoctorId, time, 30, new Date(d));
+            } else {
+              onDateChange(new Date(d));
+              setViewMode('day');
+            }
           },
           isToday: isSameDay(d, new Date()),
-          perApptColor: true
+          perApptColor: !singleFilteredDoctorId
         }));
 
   // Check if a specific time slot is within a doctor's blocked time
@@ -720,11 +773,19 @@ export default function CalendarGrid({
           </button>
         </div>
 
-        {/* Grouping mode: Xodimlar bo'yicha / Kreslolar bo'yicha */}
-        <div className="flex items-center space-x-1.5 bg-slate-200/70 dark:bg-slate-800 p-1 rounded-xl text-xs font-semibold">
+        {/* Grouping mode: Xodimlar bo'yicha (dropdown filter) / Kreslolar bo'yicha */}
+        <div className="relative flex items-center space-x-1.5 bg-slate-200/70 dark:bg-slate-800 p-1 rounded-xl text-xs font-semibold" ref={employeeFilterRef}>
           <button
-            onClick={() => setGroupMode('employees')}
-            className={`flex items-center space-x-1.5 px-3 py-1.5 rounded-lg transition ${
+            type="button"
+            onClick={() => {
+              if (groupMode !== 'employees') {
+                setGroupMode('employees');
+                setIsEmployeeFilterOpen(true);
+              } else {
+                setIsEmployeeFilterOpen((prev) => !prev);
+              }
+            }}
+            className={`group flex items-center space-x-1.5 px-3 py-1.5 rounded-lg transition cursor-pointer ${
               groupMode === 'employees'
                 ? 'bg-white dark:bg-slate-700 text-blue-600 dark:text-sky-400 shadow-xs font-bold'
                 : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
@@ -732,10 +793,24 @@ export default function CalendarGrid({
           >
             <User className="w-3.5 h-3.5" />
             <span>{t.byEmployees}</span>
+            {selectedDoctorIds !== null && (
+              <span className="px-1.5 py-0.2 rounded-md bg-blue-100 dark:bg-blue-900/60 text-blue-700 dark:text-sky-300 text-[10px] font-mono font-bold">
+                {selectedDoctorIds.length}/{allOrderedDoctors.length}
+              </span>
+            )}
+            <ChevronDown
+              className={`w-3.5 h-3.5 transition-transform duration-150 opacity-70 group-hover:opacity-100 ${
+                isEmployeeFilterOpen ? 'rotate-180 text-blue-600 dark:text-sky-400 opacity-100' : ''
+              }`}
+            />
           </button>
           <button
-            onClick={() => setGroupMode('chairs')}
-            className={`flex items-center space-x-1.5 px-3 py-1.5 rounded-lg transition ${
+            type="button"
+            onClick={() => {
+              setGroupMode('chairs');
+              setIsEmployeeFilterOpen(false);
+            }}
+            className={`flex items-center space-x-1.5 px-3 py-1.5 rounded-lg transition cursor-pointer ${
               groupMode === 'chairs'
                 ? 'bg-white dark:bg-slate-700 text-blue-600 dark:text-sky-400 shadow-xs font-bold'
                 : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
@@ -744,30 +819,122 @@ export default function CalendarGrid({
             <Armchair className="w-3.5 h-3.5" />
             <span>{t.byChairs}</span>
           </button>
+
+          {/* Employee Multi-Select Filter Dropdown (Image 4) */}
+          {isEmployeeFilterOpen && (() => {
+            const allChecked = selectedDoctorIds === null || selectedDoctorIds.length === allOrderedDoctors.length;
+            const checkedSet = selectedDoctorIds === null ? null : new Set(selectedDoctorIds);
+            return (
+              <div className="absolute left-0 top-full mt-2 z-50 w-72 bg-white dark:bg-slate-900 rounded-2xl shadow-2xl border border-slate-200 dark:border-slate-700 overflow-hidden animate-in fade-in zoom-in-95 duration-100">
+                <div className="px-3.5 py-2.5 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between bg-slate-50/80 dark:bg-slate-800/50">
+                  <span className="text-[11px] font-extrabold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                    {language === 'ru' ? 'Сотрудники' : language === 'en' ? 'Employees' : 'Xodimlar'}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (allChecked) {
+                        setSelectedDoctorIds([]);
+                      } else {
+                        setSelectedDoctorIds(null);
+                      }
+                    }}
+                    className="text-xs font-semibold text-blue-600 dark:text-sky-400 hover:underline cursor-pointer"
+                  >
+                    {allChecked
+                      ? (language === 'ru' ? 'Снять все' : language === 'en' ? 'Clear all' : 'Hammasini yechish')
+                      : (language === 'ru' ? 'Выбрать все' : language === 'en' ? 'Select all' : 'Hammasini tanlash')}
+                  </button>
+                </div>
+
+                <div className="max-h-80 overflow-y-auto py-1.5 px-1.5 space-y-0.5">
+                  {allOrderedDoctors.map((doc) => {
+                    const isChecked = checkedSet === null || checkedSet.has(doc.id);
+                    const softDocColor = softenCalendarColor(doc.color || '#0EA5E9');
+                    const count = appointments.filter((a) => {
+                      if (a.status === 'cancelled' || a.status === 'blocked') return false;
+                      if (a.doctor !== doc.id && (a as any).doctor_id !== doc.id) return false;
+                      if (viewMode === 'day') return isSameDay(aptDate(a), currentDate);
+                      if (viewMode === '3days' || viewMode === 'week') return viewDates.some((vd) => isSameDay(aptDate(a), vd));
+                      const d = aptDate(a);
+                      return d.getFullYear() === currentDate.getFullYear() && d.getMonth() === currentDate.getMonth();
+                    }).length;
+                    return (
+                      <button
+                        key={doc.id}
+                        type="button"
+                        onClick={() => {
+                          const allIds = allOrderedDoctors.map((d) => d.id);
+                          const current = selectedDoctorIds === null ? allIds : [...selectedDoctorIds];
+                          const next = current.includes(doc.id)
+                            ? current.filter((id) => id !== doc.id)
+                            : [...current, doc.id];
+                          if (next.length === allIds.length) {
+                            setSelectedDoctorIds(null);
+                          } else {
+                            setSelectedDoctorIds(next);
+                          }
+                        }}
+                        className="w-full flex items-center justify-between gap-2.5 px-2.5 py-2 rounded-xl hover:bg-slate-100/80 dark:hover:bg-slate-800/70 transition text-left cursor-pointer"
+                      >
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <span
+                            className={`w-4 h-4 rounded flex items-center justify-center border transition shrink-0 ${
+                              isChecked ? 'text-white border-transparent shadow-2xs' : 'border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800'
+                            }`}
+                            style={isChecked ? { backgroundColor: softDocColor } : undefined}
+                          >
+                            {isChecked && <Check className="w-3 h-3 stroke-[3]" />}
+                          </span>
+                          <span className="text-xs font-semibold text-slate-800 dark:text-slate-100 truncate">
+                            {shortDocName(doc.full_name)}
+                          </span>
+                        </div>
+                        {count > 0 && (
+                          <span className="text-[11px] font-mono font-semibold text-slate-400 dark:text-slate-500 shrink-0">
+                            {count}
+                          </span>
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            );
+          })()}
         </div>
 
-        {/* Action icons: Print, Fullscreen, Filters */}
+        {/* Action icons: Fullscreen, Waiting List BookOpen (Filter and Print removed per request) */}
         <div className="flex items-center space-x-1.5">
           <button
-            onClick={() => window.print()}
-            className="p-2 bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700 rounded-xl transition shadow-xs"
-            title={t.print}
-          >
-            <Printer className="w-4 h-4" />
-          </button>
-          <button
+            type="button"
             onClick={toggleFullscreen}
-            className="p-2 bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700 rounded-xl transition shadow-xs"
+            className="p-2 bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700 rounded-xl transition shadow-xs cursor-pointer"
             title={tr('calgrid.fullscreen')}
           >
             <Maximize2 className="w-4 h-4" />
           </button>
-          <button
-            className="p-2 bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700 rounded-xl transition shadow-xs"
-            title={t.filters}
-          >
-            <SlidersHorizontal className="w-4 h-4" />
-          </button>
+          {onToggleWaiting && (
+            <button
+              type="button"
+              onClick={onToggleWaiting}
+              className={`relative p-2 border rounded-xl transition shadow-xs cursor-pointer ${
+                isWaitingOpen
+                  ? 'bg-blue-600 text-white border-blue-600 shadow-blue-500/25'
+                  : 'bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700'
+              }`}
+              title={language === 'ru' ? 'Лист ожидания и онлайн записи' : language === 'en' ? 'Waiting list & Online bookings' : 'Kutish ro‘yxati va onlayn yozuvlar'}
+            >
+              <BookOpen className="w-4 h-4" />
+              {waitingCount > 0 && (
+                <span className={`absolute -top-1.5 -right-1.5 min-w-[17px] h-[17px] px-1 rounded-full text-[10px] font-black flex items-center justify-center shadow-xs ${
+                  isWaitingOpen ? 'bg-amber-400 text-slate-900' : 'bg-blue-600 text-white'
+                }`}>
+                  {waitingCount}
+                </span>
+              )}
+            </button>
+          )}
         </div>
       </div>
 
@@ -877,7 +1044,7 @@ export default function CalendarGrid({
           <div className="grid grid-cols-7 gap-1.5">
             {monthCells.map((cell) => {
               const dayAppts = appointments
-                .filter((a) => isSameDay(aptDate(a), cell))
+                .filter((a) => isSameDay(aptDate(a), cell) && isSlotSelectedDateFiltered(a))
                 .sort((a, b) => new Date(a.start_time).getTime() - new Date(b.start_time).getTime());
               const inMonth = cell.getMonth() === currentDate.getMonth();
               const today = isSameDay(cell, new Date());
@@ -919,6 +1086,33 @@ export default function CalendarGrid({
             })}
           </div>
         </div>
+      ) : gridCols.length === 0 ? (
+        <div className="flex-1 flex flex-col items-center justify-center p-8 text-center bg-slate-50/30 dark:bg-slate-900/20 space-y-3">
+          <User className="w-10 h-10 text-slate-300 dark:text-slate-600" />
+          <p className="text-sm font-bold text-slate-600 dark:text-slate-300">
+            {language === 'ru'
+              ? 'Сотрудники не выбраны'
+              : language === 'en'
+              ? 'No employees selected'
+              : 'Birorta ham xodim tanlanmagan'}
+          </p>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setSelectedDoctorIds(null)}
+              className="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold shadow-xs transition cursor-pointer"
+            >
+              {language === 'ru' ? 'Выбрать всех' : language === 'en' ? 'Select all' : 'Hammasini tanlash'}
+            </button>
+            <button
+              type="button"
+              onClick={() => setIsEmployeeFilterOpen(true)}
+              className="px-4 py-2 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 text-xs font-bold transition cursor-pointer"
+            >
+              {language === 'ru' ? 'Выбрать врача' : language === 'en' ? 'Choose doctor' : 'Shifokor tanlash'}
+            </button>
+          </div>
+        </div>
       ) : (
         <div className="flex-1 overflow-auto relative z-10 flex flex-col bg-slate-50/30 dark:bg-slate-900/20">
           {/* Sticky header (doctors/chairs for day, dates for 3-day/week) */}
@@ -941,46 +1135,55 @@ export default function CalendarGrid({
                   onDrop={canDrag ? () => handleReorderDrop(col.doctorId!) : undefined}
                   onDragEnd={canDrag ? () => { setDragDocId(null); setDragOverDocId(null); } : undefined}
                   title={canDrag ? tr('calgrid.dragReorder') : undefined}
-                  className={`px-1.5 py-1.5 min-h-[50px] border-r border-slate-200 dark:border-slate-800 flex items-center transition ${canDrag ? 'cursor-grab active:cursor-grabbing' : ''} ${
+                  className={`px-1.5 py-1.5 min-h-[60px] border-r border-slate-200 dark:border-slate-800 flex items-center transition ${canDrag ? 'cursor-grab active:cursor-grabbing' : ''} ${
                     isDragTarget ? 'ring-2 ring-inset ring-blue-500 bg-blue-50 dark:bg-blue-950/40' : col.isToday ? 'bg-blue-50/70 dark:bg-blue-950/30' : 'bg-white dark:bg-slate-900 hover:bg-slate-50/80 dark:hover:bg-slate-800/60'
                   } ${dragDocId === col.doctorId ? 'opacity-40' : ''}`}
                 >
                   {viewMode === 'day' ? (
-                    // Shifokor ustuni — ixcham: avatar + ism (familiya qisqa) + filial·stol bitta qatorda
-                    <div className="relative w-full flex items-center gap-1.5 overflow-hidden rounded-lg px-0.5">
-                      {/* orqa fon — avatar yoki rang (watermark) */}
-                      {col.avatar ? (
-                        // eslint-disable-next-line @next/next/no-img-element
-                        <img src={col.avatar} alt="" aria-hidden className="absolute inset-0 w-full h-full object-cover opacity-10 dark:opacity-[0.14] pointer-events-none select-none" />
-                      ) : (
-                        <div className="absolute inset-0 opacity-10 dark:opacity-20 pointer-events-none" style={{ backgroundColor: col.color }} />
-                      )}
-                      {col.avatar ? (
-                        // eslint-disable-next-line @next/next/no-img-element
-                        <img src={col.avatar} alt={col.headerTop} draggable={false} className="relative z-10 w-7 h-7 rounded-full object-cover ring-2 ring-white dark:ring-slate-800 shadow-sm shrink-0" />
-                      ) : (
-                        <div className="relative z-10 w-7 h-7 rounded-full flex items-center justify-center text-white font-black text-xs shadow-sm ring-2 ring-white dark:ring-slate-800 shrink-0" style={{ backgroundColor: col.color }}>
-                          {col.headerTop[0]}
-                        </div>
-                      )}
-                      <div className="relative z-10 flex flex-col items-start justify-center min-w-0 flex-1 leading-tight">
-                        <p className="text-[11px] font-black text-slate-900 dark:text-white truncate max-w-full" title={col.headerTop}>{shortDocName(col.headerTop)}</p>
-                        {/* Filial faqat "barcha filiallar" ko'rinishida chiqadi — bitta filial ochilganda ortiqcha, shuning uchun yashiriladi */}
+                    // Shifokor ustuni: chapda kattaroq rang + kattaroq rasm, yonida ism-familiya (... bilan), tagida kichikroq kreslo va filial
+                    <div className="relative w-full flex items-center gap-2 py-1 px-1.5 overflow-hidden rounded-lg text-left">
+                      <div className="relative shrink-0 flex items-center gap-1.5">
+                        <span
+                          className="w-2 h-12 rounded-full shrink-0"
+                          style={{ backgroundColor: softenCalendarColor(col.color) }}
+                        />
+                        {col.avatar ? (
+                          // eslint-disable-next-line @next/next/no-img-element
+                          <img
+                            src={col.avatar}
+                            alt={col.headerTop}
+                            draggable={false}
+                            className="w-12 h-12 rounded-full object-cover shadow-xs shrink-0"
+                            style={{ boxShadow: `0 0 0 2px ${softenCalendarColor(col.color)}` }}
+                          />
+                        ) : (
+                          <div
+                            className="w-12 h-12 rounded-full flex items-center justify-center text-white font-black text-base shadow-xs shrink-0"
+                            style={{ backgroundColor: softenCalendarColor(col.color) }}
+                          >
+                            {col.headerTop[0]}
+                          </div>
+                        )}
+                      </div>
+                      <div className="min-w-0 flex-1 flex flex-col justify-center">
+                        <p className="text-[11.5px] font-bold text-slate-800 dark:text-white truncate leading-tight" title={col.headerTop}>
+                          {col.headerTop}
+                        </p>
                         {(() => {
                           const showBranch = !currentBranchId && !!col.branchName;
                           const showBadge = !!col.badge;
                           if (!showBranch && !showBadge) return null;
                           return (
-                            <div className="flex items-center gap-1 max-w-full min-w-0">
-                              {showBranch && (
-                                <span className="text-[9px] font-bold text-cyan-700 dark:text-cyan-300 truncate" title={col.branchName}>
-                                  {col.branchName}
+                            <div className="flex items-center gap-1 min-w-0 mt-0.5">
+                              {showBadge && (
+                                <span className="text-[8.5px] font-medium text-blue-600/80 dark:text-sky-400/80 truncate" title={col.badge}>
+                                  {col.badge}
                                 </span>
                               )}
-                              {showBranch && showBadge && <span className="text-[9px] text-slate-300 dark:text-slate-600 shrink-0">·</span>}
-                              {showBadge && (
-                                <span className="text-[9px] font-semibold text-blue-600 dark:text-sky-400 truncate" title={col.badge}>
-                                  {col.badge}
+                              {showBadge && showBranch && <span className="text-[8.5px] text-slate-300 dark:text-slate-600 shrink-0">·</span>}
+                              {showBranch && (
+                                <span className="text-[8.5px] font-medium text-slate-500 dark:text-slate-400 truncate" title={col.branchName}>
+                                  {col.branchName}
                                 </span>
                               )}
                             </div>
@@ -989,9 +1192,14 @@ export default function CalendarGrid({
                       </div>
                     </div>
                   ) : (
-                    <div className="w-full text-center">
+                    <div className="w-full text-center py-0.5">
                       <p className={`text-[11px] font-semibold uppercase ${col.isToday ? 'text-blue-600' : 'text-slate-400'}`}>{col.headerTop}</p>
                       <p className={`text-sm font-black ${col.isToday ? 'text-blue-600' : 'text-slate-800 dark:text-white'}`}>{col.headerSub}</p>
+                      {singleFilteredDoctorId && (
+                        <p className="text-[10px] font-semibold text-slate-500 dark:text-slate-400 truncate mt-0.5">
+                          {shortDocName(allOrderedDoctors.find((d) => d.id === singleFilteredDoctorId)?.full_name)}
+                        </p>
+                      )}
                     </div>
                   )}
                 </div>
@@ -1040,6 +1248,17 @@ export default function CalendarGrid({
                 <div key={col.key} className="border-r border-slate-200 dark:border-slate-800 relative min-h-full">
                   {timeSlots.map((time, timeIdx) => {
                     const blocked = isSlotBlocked(col, time);
+                    const [slotH, slotM] = time.split(':').map(Number);
+                    const slotStartMin = (slotH || 0) * 60 + (slotM || 0);
+                    const slotEndMin = slotStartMin + 30;
+                    const slotConcurrentCount = col.appts.filter((a) => {
+                      if (a.status === 'cancelled' || a.status === 'no_show' || a.status === 'blocked') return false;
+                      const s = new Date(a.start_time);
+                      const e = new Date(a.end_time);
+                      const aS = s.getHours() * 60 + s.getMinutes();
+                      const aE = e.getHours() * 60 + e.getMinutes();
+                      return aS < slotEndMin && aE > slotStartMin;
+                    }).length;
                     const isSelectedInDrag = Boolean(
                       dragSelection &&
                       dragSelection.colKey === col.key &&
@@ -1082,11 +1301,25 @@ export default function CalendarGrid({
                             : 'hover:bg-blue-50/40 dark:hover:bg-blue-900/20 cursor-pointer'
                         }`}
                       >
-                        {!blocked && !isSelectedInDrag && (
+                        {!blocked && !isSelectedInDrag && slotConcurrentCount === 0 && (
                           <span className="opacity-0 group-hover:opacity-100 transition text-[10px] text-blue-600 dark:text-sky-400 font-bold bg-white/95 dark:bg-slate-800 px-2 py-0.5 rounded-full shadow-xs border border-blue-200 dark:border-slate-700 flex items-center space-x-1 pointer-events-none">
                             <Plus className="w-3 h-3" />
                             <span>{t.bookSlot} {time}</span>
                           </span>
+                        )}
+                        {!blocked && !isSelectedInDrag && slotConcurrentCount >= 1 && (
+                          <button
+                            type="button"
+                            onMouseDown={(e) => e.stopPropagation()}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              col.onSlot(time);
+                            }}
+                            title={`${t.bookSlot} ${time}`}
+                            className="absolute right-0.5 top-1 bottom-1 w-[20px] z-[16] opacity-0 group-hover:opacity-100 transition bg-indigo-50/95 hover:bg-indigo-100 dark:bg-indigo-950/80 dark:hover:bg-indigo-900 text-indigo-600 dark:text-sky-300 border border-indigo-200/80 dark:border-indigo-700/70 rounded-md flex items-center justify-center shadow-2xs cursor-pointer"
+                          >
+                            <Plus className="w-3.5 h-3.5" />
+                          </button>
                         )}
                         {isSelectedInDrag && (
                           <span className="text-[10px] text-sky-800 dark:text-sky-200 font-extrabold bg-sky-100/90 dark:bg-sky-950/90 px-2 py-0.5 rounded-full shadow-xs border border-sky-300 pointer-events-none">

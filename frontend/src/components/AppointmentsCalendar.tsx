@@ -7,18 +7,54 @@ import { PaidInvoiceModal, InvoiceItem } from './PaidInvoiceModal';
 import { ActiveCheckoutModal } from './ActiveCheckoutModal';
 import NewAppointmentModal from './NewAppointmentModal';
 import BlockTimeModal from './BlockTimeModal';
-import { clinicApi, bustApiCache } from '../lib/api';
+import CalendarWaitingDrawer, { WaitingListItem } from './CalendarWaitingDrawer';
+import { clinicApi, bustApiCache, getClinicStorageKey } from '../lib/api';
 import { useRealtimeSync } from '../lib/realtime';
 import { checkDoctorOverlapLimit } from '../lib/appointmentOverlap';
 import { Employee, Patient, Appointment, AppointmentStatus, WorkplaceItem } from '../lib/types';
 import { useBranch } from '../lib/branchContext';
 import { useI18n } from '../lib/i18n';
+import { useAuth } from '../lib/auth';
 
 export default function AppointmentsCalendar() {
   const { currentBranchId, currentBranch } = useBranch();
   const { language, tr } = useI18n();
+  const { user } = useAuth();
   const [currentDate, setCurrentDate] = useState<Date>(new Date());
   const [dismissedOnline, setDismissedOnline] = useState<number[]>([]);
+
+  // Waiting list & Online bookings drawer state
+  const [isWaitingOpen, setIsWaitingOpen] = useState(false);
+  const [waitingItems, setWaitingItems] = useState<WaitingListItem[]>([]);
+  const [waitingPresetPatient, setWaitingPresetPatient] = useState<Patient | null>(null);
+  const [waitingPresetName, setWaitingPresetName] = useState<string>('');
+  const [waitingPresetPhone, setWaitingPresetPhone] = useState<string>('');
+  const [waitingPresetNote, setWaitingPresetNote] = useState<string>('');
+  const [bookingFromWaitingId, setBookingFromWaitingId] = useState<number | null>(null);
+
+  useEffect(() => {
+    const key = getClinicStorageKey('32desk_waiting_list', user?.clinicId);
+    try {
+      const raw = localStorage.getItem(key);
+      if (raw) setWaitingItems(JSON.parse(raw));
+    } catch {}
+    let cancelled = false;
+    clinicApi.getUserPrefs().then((prefs) => {
+      if (cancelled) return;
+      if (Array.isArray(prefs?.calendar_waiting_list)) {
+        setWaitingItems(prefs.calendar_waiting_list);
+        try { localStorage.setItem(key, JSON.stringify(prefs.calendar_waiting_list)); } catch {}
+      }
+    }).catch(() => {});
+    return () => { cancelled = true; };
+  }, [user?.clinicId]);
+
+  const updateWaitingItems = (next: WaitingListItem[]) => {
+    setWaitingItems(next);
+    const key = getClinicStorageKey('32desk_waiting_list', user?.clinicId);
+    try { localStorage.setItem(key, JSON.stringify(next)); } catch {}
+    clinicApi.saveUserPref('calendar_waiting_list', next).catch(() => {});
+  };
 
   // Telegram/online booking bannerini bir marta ko'rsatib, rad etilganini eslab qolamiz
   useEffect(() => {
@@ -58,6 +94,8 @@ export default function AppointmentsCalendar() {
     paymentMethod?: string;
     isDebt?: boolean;
     totalAmount?: number;
+    paidAmount?: number;
+    discountAmount?: number;
   }>({});
 
   // New appointment modal state
@@ -144,30 +182,63 @@ export default function AppointmentsCalendar() {
     }
   };
 
-  // Opening the bill from popover
-  const handleOpenBill = (apt: Appointment) => {
+  // Opening the bill from popover (uses REAL saved invoice items/payment when available)
+  const handleOpenBill = async (apt: Appointment) => {
     setIsPopoverOpen(false);
 
-    if (apt.status === 'completed') {
-      // Completed -> Open Paid Invoice Modal directly (Screenshot 3)
+    if (apt.status === 'completed' || apt.status === 'debt') {
+      let matchedInv: any = null;
+      if (apt.patient) {
+        try {
+          await clinicApi.hydratePatient(apt.patient);
+          const patPayments = clinicApi.getPatientPayments(apt.patient) || [];
+          matchedInv =
+            patPayments.find((p: any) => p.appointment_id === apt.id && p.status !== 'Отменен') ||
+            patPayments.find((p: any) => p.appointment_id === apt.id);
+        } catch {}
+      }
+
+      const realItems: InvoiceItem[] =
+        matchedInv?.items && matchedInv.items.length > 0
+          ? matchedInv.items.map((it: any) => ({
+              name: it.name,
+              doctor: it.doctor || apt.doctor_name,
+              quantity: Number(it.quantity) || 1,
+              price: Number(it.price) || 0,
+              total: Number(it.total) || (Number(it.price) || 0) * (Number(it.quantity) || 1),
+            }))
+          : [
+              {
+                name: apt.procedure || apt.treatment_notes || (language === 'ru' ? 'Приём и лечение' : language === 'en' ? 'Consultation & treatment' : 'Qabul va muolaja'),
+                doctor: apt.doctor_name,
+                quantity: 1,
+                price: Number(apt.price) || 0,
+                total: Number(apt.price) || 0,
+              },
+            ];
+
+      const resolvedTotal =
+        matchedInv?.total !== undefined
+          ? Number(matchedInv.total)
+          : Number(apt.price) || realItems.reduce((s, it) => s + it.total, 0);
+      const resolvedPaid =
+        matchedInv?.paid_amount !== undefined
+          ? Number(matchedInv.paid_amount)
+          : matchedInv?.paid !== undefined
+          ? Number(matchedInv.paid)
+          : Number(apt.paid_amount) || (apt.status === 'completed' ? resolvedTotal : 0);
+
       setInvoiceData({
-        items: [
-          {
-            name: apt.procedure || apt.treatment_notes || 'Консультация врача',
-            doctor: apt.doctor_name,
-            quantity: 1,
-            price: apt.price || 1500000,
-            total: apt.price || 1500000
-          }
-        ],
-        paymentMethod: 'По карте',
-        isDebt: false,
-        totalAmount: apt.price || 1500000
+        items: realItems,
+        paymentMethod: matchedInv?.method || 'Наличные',
+        isDebt: apt.status === 'debt' || matchedInv?.status === 'Долг',
+        totalAmount: resolvedTotal,
+        paidAmount: resolvedPaid,
+        discountAmount: Number(matchedInv?.discount) || 0,
       });
       setIsInvoiceModalOpen(true);
     } else {
-      // Not completed -> Open Active Checkout / Work Order Modal (Screenshot 4)
-      // Do not auto-strike or force-create a fake naryad; only existing draft or empty
+      // Not completed -> Open Active Checkout / Work Order Modal
       setIsActiveCheckoutOpen(true);
     }
   };
@@ -271,7 +342,9 @@ export default function AppointmentsCalendar() {
         items: mappedItems,
         paymentMethod: data.paymentMethod,
         isDebt: data.isDebt,
-        totalAmount: data.finalTotal
+        totalAmount: data.finalTotal,
+        paidAmount: data.paidAmount,
+        discountAmount: data.discountAmount || 0,
       });
 
       setIsActiveCheckoutOpen(false);
@@ -307,12 +380,43 @@ export default function AppointmentsCalendar() {
     setIsInvoiceModalOpen(true);
   };
 
-  // Click on empty slot
-  const handleSlotClick = (doctorId: number, timeStr: string, durationMinutes?: number) => {
+  // Click on empty slot (or right-gutter + button next to an existing card)
+  const handleSlotClick = (doctorId: number, timeStr: string, durationMinutes?: number, targetDate?: Date) => {
+    if (targetDate) {
+      setCurrentDate(new Date(targetDate));
+    }
     setAppointmentToEdit(null);
+    setWaitingPresetPatient(null);
+    setWaitingPresetName('');
+    setWaitingPresetPhone('');
+    setWaitingPresetNote('');
+    setBookingFromWaitingId(null);
     setSlotDoctorId(doctorId);
     setSlotTime(timeStr);
     setSlotDuration(durationMinutes && durationMinutes >= 15 ? durationMinutes : 60);
+    setIsNewAptModalOpen(true);
+  };
+
+  // Book from Waiting List card ("Yozish")
+  const handleBookFromWaiting = (item: WaitingListItem) => {
+    const matchedPatient =
+      (item.patientId ? patients.find((p) => p.id === item.patientId) : undefined) ||
+      patients.find((p) => p.full_name.trim().toLowerCase() === item.patientName.trim().toLowerCase()) ||
+      null;
+    if (item.preferredDate) {
+      const [y, m, d] = item.preferredDate.split('-').map(Number);
+      if (y && m && d) setCurrentDate(new Date(y, m - 1, d));
+    }
+    setAppointmentToEdit(null);
+    setWaitingPresetPatient(matchedPatient);
+    setWaitingPresetName(matchedPatient ? '' : item.patientName);
+    setWaitingPresetPhone(matchedPatient ? '' : (item.patientPhone || ''));
+    const noteParts = [item.serviceName, item.note].filter(Boolean);
+    setWaitingPresetNote(noteParts.join(' • '));
+    setBookingFromWaitingId(item.id);
+    setSlotDoctorId(item.doctorId || displayEmployees[0]?.id);
+    setSlotTime('09:30');
+    setSlotDuration(60);
     setIsNewAptModalOpen(true);
   };
 
@@ -417,8 +521,10 @@ export default function AppointmentsCalendar() {
     setIsPopoverOpen(false);
   };
 
-  // Save new or updated appointment
-  const handleSaveNewAppointment = async (aptData: Partial<Appointment> & { _markOldAsNoShow?: boolean }) => {
+  // Save new or updated appointment (supports concurrent multi-doctor booking via _extraDoctorIds)
+  const handleSaveNewAppointment = async (
+    aptData: Partial<Appointment> & { _markOldAsNoShow?: boolean; _extraDoctorIds?: number[] }
+  ) => {
     try {
       // Invalidate any in-flight background polling loadData() so it cannot overwrite the newly saved appointment
       loadSeqRef.current++;
@@ -432,7 +538,7 @@ export default function AppointmentsCalendar() {
             color_code: STATUS_CONFIG['no_show']?.color || '#EF4444',
             treatment_notes: oldNote
           });
-          const { _markOldAsNoShow, id: _oldId, ...newAptPayload } = aptData;
+          const { _markOldAsNoShow, _extraDoctorIds, id: _oldId, ...newAptPayload } = aptData;
           const branchVal = currentBranchId || (newAptPayload.branch ?? undefined);
           const branchNameVal = currentBranch?.name || newAptPayload.branch_name || undefined;
           const created = await clinicApi.createAppointment({
@@ -450,7 +556,7 @@ export default function AppointmentsCalendar() {
             )
           ]);
         } else {
-          const { _markOldAsNoShow, ...cleanData } = aptData;
+          const { _markOldAsNoShow, _extraDoctorIds, ...cleanData } = aptData;
           const updated = await clinicApi.updateAppointment(appointmentToEdit.id, cleanData);
           setAppointments((prev) =>
             prev.map((a) => (a.id === appointmentToEdit.id ? { ...a, ...cleanData, ...(updated || {}) } : a))
@@ -458,15 +564,46 @@ export default function AppointmentsCalendar() {
         }
         setAppointmentToEdit(null);
       } else {
-        const branchVal = currentBranchId || (aptData.branch ?? undefined);
-        const branchNameVal = currentBranch?.name || aptData.branch_name || undefined;
+        const { _markOldAsNoShow, _extraDoctorIds, ...primaryPayload } = aptData;
+        const branchVal = currentBranchId || (primaryPayload.branch ?? undefined);
+        const branchNameVal = currentBranch?.name || primaryPayload.branch_name || undefined;
         const created = await clinicApi.createAppointment({
-          ...aptData,
+          ...primaryPayload,
           branch: branchVal,
           branch_name: branchNameVal
         });
-        setAppointments((prev) => [created, ...prev]);
+        const createdList: Appointment[] = [created];
+
+        // Create concurrent appointments for any additional selected doctors
+        if (_extraDoctorIds && _extraDoctorIds.length > 0) {
+          const sharedPatientId = created?.patient ?? primaryPayload.patient;
+          for (const extraDocId of _extraDoctorIds) {
+            if (!extraDocId || extraDocId === primaryPayload.doctor) continue;
+            const docObj = employees.find((e) => e.id === extraDocId);
+            const extraCreated = await clinicApi.createAppointment({
+              ...primaryPayload,
+              patient: sharedPatientId,
+              doctor: extraDocId,
+              doctor_name: docObj?.full_name || '',
+              doctor_color: docObj?.color || '#0EA5E9',
+              color_code: docObj?.color || '#0EA5E9',
+              branch: branchVal || docObj?.branch || undefined,
+              branch_name: branchNameVal || docObj?.branch_name || undefined,
+              price: 0,
+            });
+            createdList.push(extraCreated);
+          }
+        }
+
+        setAppointments((prev) => [...createdList, ...prev]);
+
+        if (bookingFromWaitingId !== null) {
+          updateWaitingItems(waitingItems.filter((w) => w.id !== bookingFromWaitingId));
+          setBookingFromWaitingId(null);
+        }
       }
+      setWaitingPresetPatient(null);
+      setWaitingPresetNote('');
       setIsNewAptModalOpen(false);
       await loadData();
     } catch (err: any) {
@@ -572,18 +709,39 @@ export default function AppointmentsCalendar() {
         </div>
       )}
 
-      {/* Calendar Grid Container */}
-      <div className="flex-1 min-h-0">
-        <CalendarGrid
-          currentDate={currentDate}
-          onDateChange={setCurrentDate}
+      {/* Calendar Grid + Side Waiting List Drawer */}
+      <div className="flex-1 min-h-0 flex gap-3">
+        <div className="flex-1 min-w-0 h-full">
+          <CalendarGrid
+            currentDate={currentDate}
+            onDateChange={setCurrentDate}
+            employees={displayEmployees}
+            appointments={displayAppointments}
+            onSelectAppointment={handleSelectAppointment}
+            onSlotClick={handleSlotClick}
+            onBlockTimeClick={handleBlockTimeClick}
+            workplaces={displayWorkplaces}
+            currentBranchId={currentBranchId}
+            isWaitingOpen={isWaitingOpen}
+            waitingCount={waitingItems.length}
+            onToggleWaiting={() => setIsWaitingOpen((prev) => !prev)}
+          />
+        </div>
+
+        <CalendarWaitingDrawer
+          isOpen={isWaitingOpen}
+          onClose={() => setIsWaitingOpen(false)}
+          items={waitingItems}
+          onChangeItems={updateWaitingItems}
+          onlineAppointments={onlineAppointments}
           employees={displayEmployees}
-          appointments={displayAppointments}
-          onSelectAppointment={handleSelectAppointment}
-          onSlotClick={handleSlotClick}
-          onBlockTimeClick={handleBlockTimeClick}
-          workplaces={displayWorkplaces}
-          currentBranchId={currentBranchId}
+          patients={patients}
+          onBookFromWaiting={handleBookFromWaiting}
+          onOpenOnlineAppointment={(apt) => {
+            setCurrentDate(new Date(apt.start_time));
+            setSelectedAppointment(apt);
+            setIsPopoverOpen(true);
+          }}
         />
       </div>
 
@@ -652,6 +810,8 @@ export default function AppointmentsCalendar() {
           paymentMethod={invoiceData.paymentMethod}
           isDebt={invoiceData.isDebt}
           totalAmount={invoiceData.totalAmount}
+          paidAmount={invoiceData.paidAmount}
+          discountAmount={invoiceData.discountAmount}
         />
       )}
 
@@ -661,6 +821,11 @@ export default function AppointmentsCalendar() {
         onClose={() => {
           setIsNewAptModalOpen(false);
           setAppointmentToEdit(null);
+          setWaitingPresetPatient(null);
+          setWaitingPresetName('');
+          setWaitingPresetPhone('');
+          setWaitingPresetNote('');
+          setBookingFromWaitingId(null);
         }}
         onSave={handleSaveNewAppointment}
         employees={displayEmployees}
@@ -669,6 +834,10 @@ export default function AppointmentsCalendar() {
         defaultTime={slotTime}
         defaultDurationMinutes={slotDuration}
         selectedDate={dateParam}
+        presetPatient={waitingPresetPatient}
+        presetPatientName={waitingPresetName}
+        presetPatientPhone={waitingPresetPhone}
+        presetNote={waitingPresetNote}
         appointmentToEdit={appointmentToEdit}
         appointments={appointments}
         branchId={currentBranchId || undefined}

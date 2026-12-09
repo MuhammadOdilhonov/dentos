@@ -161,7 +161,7 @@ def _render(text, apt, when_dt):
     return rendered
 
 
-def send_dual_reminder(session_str, phone, text, name, send_tg=True, send_sms_flag=True):
+def send_dual_reminder(session_str, phone, text, name, send_tg=True, send_sms_flag=True, clinic_id=None):
     """Xabarni Telegram va SMS kanallari orqali yetkazadi."""
     tg_sent = False
     sms_sent = False
@@ -180,7 +180,7 @@ def send_dual_reminder(session_str, phone, text, name, send_tg=True, send_sms_fl
     # 2. SMS (Eskiz / SMS shlyuz)
     if send_sms_flag and phone:
         try:
-            sms_res = sms_service.send_sms(phone, text)
+            sms_res = sms_service.send_sms(phone, text, clinic_id=clinic_id)
             sms_sent = bool(sms_res and sms_res.get('ok'))
         except Exception as e:
             print('SMS reminder send error:', e)

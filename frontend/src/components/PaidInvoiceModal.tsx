@@ -1,8 +1,11 @@
 'use client';
 
-import React, { useRef } from 'react';
-import { Appointment, Patient } from '../lib/types';
+import React, { useEffect, useRef, useState } from 'react';
+import { Appointment, ClinicTenant, Patient } from '../lib/types';
 import { useI18n } from '../lib/i18n';
+import { useAuth } from '../lib/auth';
+import { useBranch } from '../lib/branchContext';
+import { clinicApi } from '../lib/api';
 import { MapPin, Phone, Printer, Receipt, X } from 'lucide-react';
 
 export interface InvoiceItem {
@@ -23,6 +26,8 @@ interface PaidInvoiceModalProps {
   paymentMethod?: string;
   isDebt?: boolean;
   totalAmount?: number;
+  paidAmount?: number;
+  discountAmount?: number;
 }
 
 export const PaidInvoiceModal: React.FC<PaidInvoiceModalProps> = ({
@@ -32,14 +37,49 @@ export const PaidInvoiceModal: React.FC<PaidInvoiceModalProps> = ({
   patient,
   invoiceNumber,
   items,
-  paymentMethod = 'По карте',
+  paymentMethod = 'Наличные',
   isDebt = false,
   totalAmount,
+  paidAmount,
+  discountAmount = 0,
 }) => {
   const { language, tk } = useI18n();
+  const { user } = useAuth();
+  const { currentBranch } = useBranch();
+  const [clinicInfo, setClinicInfo] = useState<ClinicTenant | null>(null);
   const printRef = useRef<HTMLDivElement>(null);
 
+  useEffect(() => {
+    if (!isOpen || !user?.clinicId) return;
+    let cancelled = false;
+    clinicApi.getClinic(Number(user.clinicId)).then((c) => {
+      if (!cancelled && c) setClinicInfo(c);
+    }).catch(() => {});
+    return () => { cancelled = true; };
+  }, [isOpen, user?.clinicId]);
+
   if (!isOpen || !appointment) return null;
+
+  const clinicDisplayName =
+    (clinicInfo?.name || '').trim() ||
+    (user?.clinicName || '').trim() ||
+    (currentBranch?.name || '').trim() ||
+    'DentOS Clinic';
+  const clinicAddress =
+    (currentBranch?.address || '').trim() ||
+    (clinicInfo?.branch || '').trim() ||
+    '';
+  const clinicPhone =
+    (currentBranch?.phone || '').trim() ||
+    (clinicInfo?.phone || '').trim() ||
+    '';
+  const rawLogo = (clinicInfo?.logo || '').trim();
+  const hasImageLogo =
+    rawLogo.startsWith('http://') ||
+    rawLogo.startsWith('https://') ||
+    rawLogo.startsWith('/') ||
+    rawLogo.startsWith('data:image/');
+  const resolvedLogoSrc = hasImageLogo ? rawLogo : '/logo.png';
 
   // Invoice numbering & date formatting
   const currentInvoiceNum = invoiceNumber || `${18200 + (appointment.id % 900)}`;
@@ -50,7 +90,6 @@ export const PaidInvoiceModal: React.FC<PaidInvoiceModalProps> = ({
   );
 
   // SOXTA emas: items berilsa AYNAN o'shalar; bo'lmasa qabulning REAL narxi va shifokori
-  // (soxta ism/narx ishlatmaymiz).
   const invoiceItems: InvoiceItem[] =
     items && items.length > 0
       ? items
@@ -60,8 +99,8 @@ export const PaidInvoiceModal: React.FC<PaidInvoiceModalProps> = ({
             name: appointment.procedure || appointment.treatment_notes || (tk('appointment_service') || 'Qabul va muolaja'),
             doctor: appointment.doctor_name || '',
             quantity: 1,
-            price: appointment.price || 0,
-            total: appointment.price || 0,
+            price: Number(appointment.price) || 0,
+            total: Number(appointment.price) || 0,
           },
         ]
       : [];
@@ -70,9 +109,15 @@ export const PaidInvoiceModal: React.FC<PaidInvoiceModalProps> = ({
     totalAmount !== undefined
       ? totalAmount
       : invoiceItems.reduce((acc, curr) => acc + curr.total, 0);
+  const effectivePaid =
+    paidAmount !== undefined
+      ? paidAmount
+      : isDebt
+      ? Number(appointment.paid_amount) || 0
+      : Math.max(0, calcTotal - (Number(discountAmount) || 0));
 
   const patientName = patient?.full_name || appointment.patient_name || (tk('k_33'));
-  const patientPhone = patient?.phone || appointment.patient_phone || '+998 99 795 95 95';
+  const patientPhone = patient?.phone || appointment.patient_phone || '';
 
   const handlePrint = () => {
     window.print();
@@ -88,51 +133,52 @@ export const PaidInvoiceModal: React.FC<PaidInvoiceModalProps> = ({
         <button
           onClick={onClose}
           className="absolute top-5 right-5 p-2 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors print:hidden"
-          title="Закрыть"
+          title={tk('close')}
         >
           <X className="w-5 h-5" />
         </button>
 
-        {/* Top Header matching Screenshot 3 */}
+        {/* Top Header with real Clinic Logo & Name */}
         <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center pb-6 border-b border-slate-200 dark:border-slate-800 gap-4">
-          {/* Logo */}
-          <div className="flex items-center gap-3">
-            <div className="bg-black text-white px-3 py-2 rounded flex items-center gap-2">
-              <svg
-                className="w-7 h-7 text-amber-400"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="2"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-              >
-                <path d="M12 2L2 7l10 5 10-5-10-5z" />
-                <path d="M2 17l10 5 10-5" />
-                <path d="M2 12l10 5 10-5" />
-              </svg>
-              <div className="leading-tight">
-                <span className="font-extrabold tracking-wider text-sm block">DENTAL</span>
-                <span className="text-[9px] tracking-widest text-slate-300 block">ACADEMY CLINIC</span>
-              </div>
+          {/* Clinic Logo + Name */}
+          <div className="flex items-center gap-3.5">
+            <div className="w-12 h-12 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 flex items-center justify-center overflow-hidden p-1 shrink-0">
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img
+                src={resolvedLogoSrc}
+                alt={clinicDisplayName}
+                className="max-w-full max-h-full object-contain"
+              />
+            </div>
+            <div className="leading-tight">
+              <span className="font-extrabold tracking-tight text-base text-slate-900 dark:text-white block uppercase">
+                {clinicDisplayName}
+              </span>
+              {currentBranch?.name && currentBranch.name !== clinicDisplayName && (
+                <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 block mt-0.5">
+                  {currentBranch.name}
+                </span>
+              )}
             </div>
           </div>
 
           {/* Clinic Contact Info */}
           <div className="text-right text-xs text-slate-600 dark:text-slate-400 space-y-1">
             <h2 className="font-bold text-slate-900 dark:text-slate-100 text-sm">
-              Dental Academy Clinic
+              {clinicDisplayName}
             </h2>
-            <div className="flex items-center justify-end gap-1.5">
-              <MapPin className="w-3.5 h-3.5 text-slate-400" />
-              <span>
-                {tk('73')}
-              </span>
-            </div>
-            <div className="flex items-center justify-end gap-1.5">
-              <Phone className="w-3.5 h-3.5 text-slate-400" />
-              <span className="font-medium">+998 98 142 99 99</span>
-            </div>
+            {clinicAddress && (
+              <div className="flex items-center justify-end gap-1.5">
+                <MapPin className="w-3.5 h-3.5 text-slate-400" />
+                <span>{clinicAddress}</span>
+              </div>
+            )}
+            {clinicPhone && (
+              <div className="flex items-center justify-end gap-1.5">
+                <Phone className="w-3.5 h-3.5 text-slate-400" />
+                <span className="font-medium">{clinicPhone}</span>
+              </div>
+            )}
           </div>
         </div>
 
@@ -229,20 +275,30 @@ export const PaidInvoiceModal: React.FC<PaidInvoiceModalProps> = ({
 
         {/* Payment confirmation block */}
         <div className="mt-8 flex justify-end">
-          <div className="w-full sm:w-72 bg-slate-50 dark:bg-slate-800/40 p-3 rounded-lg border border-slate-100 dark:border-slate-800">
-            <div className="text-[10px] uppercase font-bold tracking-wider text-slate-400 mb-1">
+          <div className="w-full sm:w-80 bg-slate-50 dark:bg-slate-800/40 p-3.5 rounded-lg border border-slate-100 dark:border-slate-800 space-y-1.5">
+            <div className="text-[10px] uppercase font-bold tracking-wider text-slate-400">
               {tk('paid_5')}
             </div>
+            {(Number(discountAmount) || 0) > 0 && (
+              <div className="flex justify-between items-center text-xs font-semibold text-teal-600 dark:text-teal-400">
+                <span>{language === 'ru' ? 'Скидка' : language === 'en' ? 'Discount' : 'Chegirma'}</span>
+                <span>−{Number(discountAmount).toLocaleString()} {tk('k_11')}</span>
+              </div>
+            )}
             <div className="flex justify-between items-center text-xs font-semibold">
               <span className={isDebt ? 'text-amber-600 dark:text-amber-400 font-bold' : 'text-slate-700 dark:text-slate-300'}>
-                {isDebt
-                  ? (tk('k_51'))
-                  : paymentMethod}
+                {isDebt ? tk('k_51') : paymentMethod}
               </span>
               <span className="text-slate-900 dark:text-slate-100 font-bold">
-                {calcTotal.toLocaleString()} {tk('k_11')}
+                {effectivePaid.toLocaleString()} {tk('k_11')}
               </span>
             </div>
+            {calcTotal > effectivePaid && isDebt && (
+              <div className="flex justify-between items-center text-xs font-bold text-rose-600 dark:text-rose-400 pt-1 border-t border-slate-200/70 dark:border-slate-700/60">
+                <span>{language === 'ru' ? 'Остаток долга' : language === 'en' ? 'Balance due' : 'Qarz qoldig‘i'}</span>
+                <span>{(calcTotal - effectivePaid).toLocaleString()} {tk('k_11')}</span>
+              </div>
+            )}
           </div>
         </div>
 
