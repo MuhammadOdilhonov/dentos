@@ -1536,15 +1536,15 @@ export default function KeynoteDentalPhotoProtocol({
     controls.dampingFactor = 0.05;
 
     // Lights
-    const ambientLight = new THREE.AmbientLight(0xffffff, 0.7);
+    const ambientLight = new THREE.AmbientLight(0xffffff, 0.95);
     scene.add(ambientLight);
 
-    const dirLight1 = new THREE.DirectionalLight(0xffffff, 0.85);
+    const dirLight1 = new THREE.DirectionalLight(0xffffff, 1.15);
     dirLight1.position.set(100, 150, 200);
     scene.add(dirLight1);
 
-    const dirLight2 = new THREE.DirectionalLight(0x93c5fd, 0.4);
-    dirLight2.position.set(-100, -100, -100);
+    const dirLight2 = new THREE.DirectionalLight(0xe0f2fe, 0.75);
+    dirLight2.position.set(-80, -160, 140);
     scene.add(dirLight2);
 
     const meshesGroup = new THREE.Group();
@@ -1583,8 +1583,8 @@ export default function KeynoteDentalPhotoProtocol({
         if (stored && stored.file) {
           process3DScanFile(stored.file, stored.fileName, false);
         } else if (isDemoClinic() && clinicApi.getPatient3DScan(currentPatient.id).hasScan) {
-          // Demo: saqlangan fayl yo'q, lekin namuna skan belgilangan — namunani avto-yuklaymiz
-          loadSampleScanZip();
+          // Demo: saqlangan fayl yo'q, lekin namuna skan belgilangan — namunani avto-yuklaymiz (saqlamasdan)
+          loadSampleScanZip(false);
         }
       }).catch((err) => { console.error('Saqlangan skan yuklanmadi:', err); });
     }
@@ -1772,14 +1772,14 @@ export default function KeynoteDentalPhotoProtocol({
     }
   };
 
-  const loadSampleScanZip = async () => {
+  const loadSampleScanZip = async (persist: boolean = true) => {
     setScanLoading(true);
     setScanStatusProgress('160926-Nasarullaev Shaxruh loyihasi yuklanmoqda (57 MB STL)...');
     try {
       const res = await fetch('/api/media-sample/scan/');
       if (!res.ok) throw new Error('Namuna faylini yuklab bo‘lmadi');
       const blob = await res.blob();
-      await process3DScanFile(blob, '160926-Nasarullaev Shaxruh проект.zip');
+      await process3DScanFile(blob, '160926-Nasarullaev Shaxruh проект.zip', persist);
     } catch (err: any) {
       setScanErrorMsg(err.message || 'Xatolik yuz berdi');
       setScanLoading(false);
@@ -2618,7 +2618,7 @@ export default function KeynoteDentalPhotoProtocol({
 
             <div className="flex flex-wrap items-center gap-2">
               <button
-                onClick={loadSampleScanZip}
+                onClick={() => void loadSampleScanZip(true)}
                 className="flex items-center space-x-1.5 px-3.5 py-2 rounded-xl text-xs font-bold bg-amber-500/10 hover:bg-amber-500/20 text-amber-600 dark:text-amber-400 border border-amber-500/30 transition shadow-xs"
               >
                 <Sparkles className="w-3.5 h-3.5 text-amber-500" />
@@ -2657,8 +2657,8 @@ export default function KeynoteDentalPhotoProtocol({
                 </div>
               </div>
             </div>
-          ) : Boolean(activeStoredScan?.file || (scanMeshes.length > 0 && scanActiveFileName && activeStoredScan)) ? (
-            <div className="bg-gradient-to-r from-indigo-950/40 via-purple-950/30 to-slate-900/60 p-5 rounded-2xl border border-indigo-500/30 shadow-lg flex flex-wrap items-center justify-between gap-4">
+          ) : Boolean(activeStoredScan?.file || scanMeshes.length > 0) ? (
+            <div className="bg-slate-900 bg-gradient-to-r from-indigo-950/90 via-purple-950/80 to-slate-900 p-5 rounded-2xl border border-indigo-500/40 shadow-lg flex flex-wrap items-center justify-between gap-4">
               <div className="flex items-center space-x-3.5">
                 <div className="w-12 h-12 rounded-2xl bg-indigo-600/20 border border-indigo-500/30 flex items-center justify-center text-indigo-400 shrink-0">
                   <Box className="w-6 h-6" />
@@ -2673,7 +2673,7 @@ export default function KeynoteDentalPhotoProtocol({
                     </span>
                   </div>
                   <p className="text-xs text-slate-400 mt-1">
-                    {t.sizeLabel} <span className="font-mono text-slate-200 font-bold">{activeStoredScan ? `${(activeStoredScan.fileSize / (1024 * 1024)).toFixed(1)} MB` : 'Yuklangan fayl'}</span> • 
+                    {t.sizeLabel} <span className="font-mono text-slate-200 font-bold">{activeStoredScan ? `${(activeStoredScan.fileSize / (1024 * 1024)).toFixed(1)} MB` : (scanMeshes.reduce((s, m) => s + (m.fileSize || 0), 0) > 0 ? `${(scanMeshes.reduce((s, m) => s + (m.fileSize || 0), 0) / (1024 * 1024)).toFixed(1)} MB` : 'Yuklangan fayl')}</span> • 
                     {t.formatLabel} <span className="text-indigo-300 font-mono">3D Intraoral Mesh (.stl, .ply)</span> • 
                     {t.patientLabel} <span className="text-white font-semibold">{currentPatient?.full_name}</span>
                   </p>
@@ -2698,7 +2698,7 @@ export default function KeynoteDentalPhotoProtocol({
                 </button>
               </div>
             </div>
-          ) : (
+          ) : !scanLoading ? (
             <div className="bg-slate-900/60 border-2 border-dashed border-indigo-700/60 rounded-2xl p-8 text-center space-y-3">
               <div className="w-14 h-14 mx-auto rounded-2xl bg-indigo-500/10 border border-indigo-500/20 flex items-center justify-center text-indigo-400">
                 <Box className="w-7 h-7" />
@@ -2719,7 +2719,7 @@ export default function KeynoteDentalPhotoProtocol({
                 </button>
               </div>
             </div>
-          )}
+          ) : null}
 
           {scanLoading && (
             <div className="p-4 bg-indigo-50 dark:bg-indigo-950/50 rounded-2xl border border-indigo-200 dark:border-indigo-800 text-center space-y-2">

@@ -1883,9 +1883,21 @@ export default function PatientDetailPage() {
               setPlanVariants(synthPlan.variants!);
               setActivePlanVariantId('v-1');
             } else {
-              setPatientAllPlans([]);
-              setTreatmentPlans([]);
-              setPlanVariants([]);
+              const demoFull = clinicApi.getDemoSampleTreatmentPlans(p.id);
+              if (demoFull.length > 0) {
+                setPatientAllPlans(demoFull);
+                setExpandedPlanId(demoFull[0].id);
+                const first = demoFull[0];
+                setPlanTitle(first.title || 'Kompleks davolash');
+                setPlanFreezePrices(Boolean(first.freeze_prices));
+                setTreatmentPlans(first.stages || []);
+                setPlanVariants(first.variants || [{ id: 'v-1', name: '1-variant', stages: first.stages || [] }]);
+                setActivePlanVariantId(first.active_variant_id || first.variants?.[0]?.id || 'v-1');
+              } else {
+                setPatientAllPlans([]);
+                setTreatmentPlans([]);
+                setPlanVariants([]);
+              }
             }
           }
         }
@@ -4548,7 +4560,7 @@ export default function PatientDetailPage() {
               className="px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-bold shadow-xs transition flex items-center gap-1.5 cursor-pointer"
             >
               <Plus className="w-3.5 h-3.5" />
-              <span>{tk('tp_add_plan') || 'Добавить план лечения'}</span>
+              <span>{String(tk('tp_add_plan') || 'Добавить план лечения').replace(/^\+\s*/, '')}</span>
             </button>
           </div>
 
@@ -8786,15 +8798,10 @@ export default function PatientDetailPage() {
         isOpen={isEditing}
         onClose={() => setIsEditing(false)}
         patient={patient}
-        onSave={async (updated) => {
+        onSave={(updated) => {
           setPatient(updated);
           setEditName(updated.full_name);
           setEditPhone(updated.phone);
-          try {
-            await clinicApi.updatePatient(updated.id, updated);
-          } catch (e) {
-            console.error('Failed to update patient:', e);
-          }
         }}
         onDelete={async () => {
           try {

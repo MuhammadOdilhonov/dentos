@@ -51,6 +51,7 @@ interface MiniCalendarPickerProps {
   onSelectDate: (date: Date) => void;
   onClose: () => void;
   appointments?: Appointment[];
+  activeDateStrings?: string[];
   className?: string;
 }
 
@@ -59,6 +60,7 @@ export default function MiniCalendarPicker({
   onSelectDate,
   onClose,
   appointments = [],
+  activeDateStrings = [],
   className = ''
 }: MiniCalendarPickerProps) {
   const { t, language } = useI18n();
@@ -75,15 +77,22 @@ export default function MiniCalendarPicker({
 
   const appointmentDayKeys = useMemo(() => {
     const keys = new Set<string>();
+    for (const ds of activeDateStrings) {
+      if (!ds) continue;
+      const parts = ds.split('-').map(Number);
+      if (parts.length === 3 && !parts.some(Number.isNaN)) {
+        keys.add(`${parts[0]}-${parts[1] - 1}-${parts[2]}`);
+      }
+    }
     for (const a of appointments) {
-      if (!a.start_time) continue;
+      if (!a.start_time || a.status === 'cancelled' || a.status === 'blocked') continue;
       const d = new Date(a.start_time);
       if (!Number.isNaN(d.getTime())) {
         keys.add(`${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`);
       }
     }
     return keys;
-  }, [appointments]);
+  }, [appointments, activeDateStrings]);
 
   const pickerCells = useMemo(() => {
     const year = pickerMonthDate.getFullYear();

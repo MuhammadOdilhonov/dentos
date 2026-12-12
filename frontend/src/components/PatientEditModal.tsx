@@ -19,51 +19,41 @@ import {
 interface PatientEditModalProps {
   isOpen: boolean;
   onClose: () => void;
-  patient: Patient;
-  onSave: (updated: Patient) => void;
+  patient?: Patient | null;
+  mode?: 'edit' | 'create';
+  onSave: (updated: Patient, profileRecord?: Record<string, any>) => void | Promise<void>;
   onDelete?: () => void;
 }
 
 export default function PatientEditModal({
   isOpen,
   onClose,
-  patient,
+  patient = null,
+  mode,
   onSave,
   onDelete
 }: PatientEditModalProps) {
   const { language, tk } = useI18n();
+  const isCreateMode = mode === 'create' || !patient?.id;
 
   const [activeTab, setActiveTab] = useState<'Основные' | 'Дополнительно' | 'Детали' | 'Объединение'>('Основные');
+  const [isSaving, setIsSaving] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
+  const [clinicDoctors, setClinicDoctors] = useState<string[]>([]);
+  const [showDoctorPicker, setShowDoctorPicker] = useState(false);
 
   // TAB 1: Основные
-  const nameParts = (patient?.full_name || '').split(' ');
+  const nameParts = (patient?.full_name || '').trim().split(/\s+/).filter(Boolean);
   const [lastName, setLastName] = useState(nameParts[0] || '');
-  const [firstName, setFirstName] = useState(nameParts.slice(1).join(' ') || '');
-  const [patronymic, setPatronymic] = useState('');
-  const [phone, setPhone] = useState(patient?.phone || '');
+  const [firstName, setFirstName] = useState(nameParts[1] || '');
+  const [patronymic, setPatronymic] = useState(nameParts.slice(2).join(' ') || '');
+  const [phone, setPhone] = useState(patient?.phone || '+998 ');
   const [extraPhone, setExtraPhone] = useState('');
   const [email, setEmail] = useState('');
   const [address, setAddress] = useState(patient?.notes || '');
   const [serviceLang, setServiceLang] = useState<'English' | 'Русский' | 'Узбекский'>(
-    patient?.service_lang === 'uz' ? 'Узбекский' : patient?.service_lang === 'en' ? 'English' : 'Русский'
+    patient?.service_lang === 'ru' ? 'Русский' : patient?.service_lang === 'en' ? 'English' : 'Узбекский'
   );
-
-  useEffect(() => {
-    if (!isOpen || !patient) return;
-    const parts = (patient.full_name || '').split(' ');
-    setLastName(parts[0] || '');
-    setFirstName(parts.slice(1).join(' ') || '');
-    setPhone(patient.phone || '');
-    setBirthDate(patient.birth_date || '2000-01-01');
-    setGender(patient.gender === 'Женщина' || patient.gender === 'Ж' ? 'Женщина' : 'Мужчина');
-    setSelectedColor(patient.avatar_color || '#0f172a');
-    setServiceLang(
-      patient.service_lang === 'uz' ? 'Узбекский' : patient.service_lang === 'en' ? 'English' : 'Русский'
-    );
-    setDiscount(patient.default_percent ? `${patient.default_percent}%` : '');
-    setTags(patient.category_status === 'VIP' ? ['VIP'] : []);
-    setAddress(patient.notes || '');
-  }, [isOpen, patient]);
 
   const [notifySms, setNotifySms] = useState(false);
   const [notifyEmail, setNotifyEmail] = useState(true);
@@ -71,12 +61,12 @@ export default function PatientEditModal({
   const [notifyWa, setNotifyWa] = useState(false);
 
   const [doctors, setDoctors] = useState<string[]>([]);
-  const [birthDate, setBirthDate] = useState(patient.birth_date || '2009-09-23');
+  const [birthDate, setBirthDate] = useState(patient?.birth_date || '');
   const [source, setSource] = useState('');
   const [gender, setGender] = useState<'Мужчина' | 'Женщина'>(
-    patient.gender === 'Женщина' || patient.gender === 'Ж' ? 'Женщина' : 'Мужчина'
+    patient?.gender === 'Женщина' || patient?.gender === 'Ж' ? 'Женщина' : 'Мужчина'
   );
-  const [selectedColor, setSelectedColor] = useState<string>(patient.avatar_color || '#0f172a');
+  const [selectedColor, setSelectedColor] = useState<string>(patient?.avatar_color || '#0f172a');
 
   // Palette matching media_1788615652463.png
   const colorPalette = [
@@ -85,8 +75,8 @@ export default function PatientEditModal({
   ];
 
   // TAB 2: Дополнительно
-  const [discount, setDiscount] = useState<string>(patient?.default_percent ? `${patient.default_percent}%` : '');
-  const [tags, setTags] = useState<string[]>(patient?.category_status === 'VIP' ? ['VIP'] : []);
+  const [discount, setDiscount] = useState<string>(patient?.default_percent ? `${patient.default_percent}` : '');
+  const [tags, setTags] = useState<string[]>(patient?.category_status ? [patient.category_status] : []);
   const [passportNumber, setPassportNumber] = useState('');
   const [passportIssued, setPassportIssued] = useState('');
   const [referredBy, setReferredBy] = useState('');
@@ -140,6 +130,187 @@ export default function PatientEditModal({
   const [womenFeeding, setWomenFeeding] = useState<'Да' | 'Нет'>('Нет');
   const [womenNotes, setWomenNotes] = useState('');
 
+  useEffect(() => {
+    if (!isOpen) return;
+    setActiveTab('Основные');
+    setSaveError(null);
+    setShowDoctorPicker(false);
+
+    clinicApi.getEmployees().then((emps) => {
+      const names = (emps || [])
+        .filter((e) => e.role === 'doctor' || e.role === 'director' || e.role === 'deputy_director')
+        .map((e) => e.full_name)
+        .filter(Boolean);
+      setClinicDoctors(names);
+    }).catch(() => {});
+
+    if (isCreateMode || !patient) {
+      setLastName('');
+      setFirstName('');
+      setPatronymic('');
+      setPhone('+998 ');
+      setExtraPhone('');
+      setEmail('');
+      setAddress('');
+      setServiceLang('Узбекский');
+      setNotifySms(false);
+      setNotifyEmail(true);
+      setNotifyTg(true);
+      setNotifyWa(false);
+      setDoctors([]);
+      setBirthDate('');
+      setSource('');
+      setGender('Мужчина');
+      setSelectedColor('#0f172a');
+      setDiscount('');
+      setTags([]);
+      setPassportNumber('');
+      setPassportIssued('');
+      setReferredBy('');
+      setIsBlacklist(false);
+      setEnableGeneralSms(false);
+      setEnablePromo(false);
+      setHiv('Не проводилось');
+      setHepC('Не проводилось');
+      setPressure('Нет');
+      setAsthma('Нет');
+      setOncology('Нет');
+      setBloodClot('Нет');
+      setDizziness('Нет');
+      setConstantMeds('');
+      setDispensary('');
+      setStomaAllergy('Нет');
+      setStomaBleeding('Нет');
+      setStomaOther('');
+      setJawClick('Нет');
+      setAllAnesthetic('Нет');
+      setAllAntibiotics('Нет');
+      setAllIodine('Нет');
+      setAllPainkillers('Нет');
+      setAllPollen('Нет');
+      setAllFood('Нет');
+      setAllFur('Нет');
+      setAllOtherMeds('');
+      setAllOtherSubstances('');
+      setAllAdditional('');
+      setInfarct('Нет');
+      setMyocardium('Нет');
+      setDiabetes('Нет');
+      setEnt('Нет');
+      setTuberculosis('Нет');
+      setPacemaker('Нет');
+      setBloodGroup('');
+      setHealthComplaints('Нет');
+      setHealthNotes('');
+      setWomenDate('');
+      setWomenCycle('Нет');
+      setWomenContraception('Нет');
+      setWomenPregnant('Нет');
+      setWomenFeeding('Нет');
+      setWomenNotes('');
+      return;
+    }
+
+    const parts = (patient.full_name || '').trim().split(/\s+/).filter(Boolean);
+    setLastName(parts[0] || '');
+    setFirstName(parts[1] || '');
+    setPatronymic(parts.slice(2).join(' ') || '');
+    setPhone(patient.phone || '+998 ');
+    setExtraPhone('');
+    setEmail('');
+    setDoctors([]);
+    setSource('');
+    setNotifySms(false);
+    setNotifyEmail(true);
+    setNotifyTg(true);
+    setNotifyWa(false);
+    setBirthDate(patient.birth_date || '');
+    setGender(patient.gender === 'Женщина' || patient.gender === 'Ж' ? 'Женщина' : 'Мужчина');
+    setSelectedColor(patient.avatar_color || '#0f172a');
+    setServiceLang(
+      patient.service_lang === 'ru' ? 'Русский' : patient.service_lang === 'en' ? 'English' : 'Узбекский'
+    );
+    setDiscount(patient.default_percent ? `${patient.default_percent}` : '');
+    setTags(patient.category_status ? [patient.category_status] : []);
+    setAddress(patient.notes || '');
+    setPassportNumber('');
+    setPassportIssued('');
+    setReferredBy('');
+    setIsBlacklist(false);
+    setEnableGeneralSms(false);
+    setEnablePromo(false);
+
+    let cancelled = false;
+    clinicApi.getPatientProfileRecord(patient.id).then((rec) => {
+      if (cancelled || !rec) return;
+      if (typeof rec.lastName === 'string') setLastName(rec.lastName);
+      if (typeof rec.firstName === 'string') setFirstName(rec.firstName);
+      if (typeof rec.patronymic === 'string') setPatronymic(rec.patronymic);
+      if (typeof rec.extraPhone === 'string') setExtraPhone(rec.extraPhone);
+      if (typeof rec.email === 'string') setEmail(rec.email);
+      if (typeof rec.address === 'string') setAddress(rec.address);
+      if (Array.isArray(rec.doctors)) setDoctors(rec.doctors);
+      if (typeof rec.source === 'string') setSource(rec.source);
+      if (typeof rec.avatarColor === 'string') setSelectedColor(rec.avatarColor);
+      if (typeof rec.notifySms === 'boolean') setNotifySms(rec.notifySms);
+      if (typeof rec.notifyEmail === 'boolean') setNotifyEmail(rec.notifyEmail);
+      if (typeof rec.notifyTg === 'boolean') setNotifyTg(rec.notifyTg);
+      if (typeof rec.notifyWa === 'boolean') setNotifyWa(rec.notifyWa);
+      if (typeof rec.discount === 'string') setDiscount(rec.discount);
+      if (Array.isArray(rec.tags)) setTags(rec.tags);
+      if (typeof rec.passportNumber === 'string') setPassportNumber(rec.passportNumber);
+      if (typeof rec.passportIssued === 'string') setPassportIssued(rec.passportIssued);
+      if (typeof rec.referredBy === 'string') setReferredBy(rec.referredBy);
+      if (typeof rec.isBlacklist === 'boolean') setIsBlacklist(rec.isBlacklist);
+      if (typeof rec.enableGeneralSms === 'boolean') setEnableGeneralSms(rec.enableGeneralSms);
+      if (typeof rec.enablePromo === 'boolean') setEnablePromo(rec.enablePromo);
+
+      const q = rec.questionnaire;
+      if (q && typeof q === 'object') {
+        if (q.hiv) setHiv(q.hiv);
+        if (q.hepC) setHepC(q.hepC);
+        if (q.pressure) setPressure(q.pressure);
+        if (q.asthma) setAsthma(q.asthma);
+        if (q.oncology) setOncology(q.oncology);
+        if (q.bloodClot) setBloodClot(q.bloodClot);
+        if (q.dizziness) setDizziness(q.dizziness);
+        if (typeof q.constantMeds === 'string') setConstantMeds(q.constantMeds);
+        if (typeof q.dispensary === 'string') setDispensary(q.dispensary);
+        if (q.stomaAllergy) setStomaAllergy(q.stomaAllergy);
+        if (q.stomaBleeding) setStomaBleeding(q.stomaBleeding);
+        if (typeof q.stomaOther === 'string') setStomaOther(q.stomaOther);
+        if (q.jawClick) setJawClick(q.jawClick);
+        if (q.allAnesthetic) setAllAnesthetic(q.allAnesthetic);
+        if (q.allAntibiotics) setAllAntibiotics(q.allAntibiotics);
+        if (q.allIodine) setAllIodine(q.allIodine);
+        if (q.allPainkillers) setAllPainkillers(q.allPainkillers);
+        if (q.allPollen) setAllPollen(q.allPollen);
+        if (q.allFood) setAllFood(q.allFood);
+        if (q.allFur) setAllFur(q.allFur);
+        if (typeof q.allOtherMeds === 'string') setAllOtherMeds(q.allOtherMeds);
+        if (typeof q.allOtherSubstances === 'string') setAllOtherSubstances(q.allOtherSubstances);
+        if (typeof q.allAdditional === 'string') setAllAdditional(q.allAdditional);
+        if (q.infarct) setInfarct(q.infarct);
+        if (q.myocardium) setMyocardium(q.myocardium);
+        if (q.diabetes) setDiabetes(q.diabetes);
+        if (q.ent) setEnt(q.ent);
+        if (q.tuberculosis) setTuberculosis(q.tuberculosis);
+        if (q.pacemaker) setPacemaker(q.pacemaker);
+        if (typeof q.bloodGroup === 'string') setBloodGroup(q.bloodGroup);
+        if (q.healthComplaints) setHealthComplaints(q.healthComplaints);
+        if (typeof q.healthNotes === 'string') setHealthNotes(q.healthNotes);
+        if (typeof q.womenDate === 'string') setWomenDate(q.womenDate);
+        if (q.womenCycle) setWomenCycle(q.womenCycle);
+        if (q.womenContraception) setWomenContraception(q.womenContraception);
+        if (q.womenPregnant) setWomenPregnant(q.womenPregnant);
+        if (q.womenFeeding) setWomenFeeding(q.womenFeeding);
+        if (typeof q.womenNotes === 'string') setWomenNotes(q.womenNotes);
+      }
+    }).catch(() => {});
+
+    return () => { cancelled = true; };
+  }, [isOpen, patient, isCreateMode]);
+
   // TAB 4: Объединение (birlashtirish) — HAQIQIY: backenddan dublikatlarni oladi
   const [searchMerge, setSearchMerge] = useState('');
   const [mergeCandidates, setMergeCandidates] = useState<{ id: number; name: string; phone: string; balance: number; birth_date: string; source: string; ledger_count: number; match: 'phone' | 'name' }[]>([]);
@@ -161,27 +332,126 @@ export default function PatientEditModal({
   if (!isOpen) return null;
 
   const handleSave = async () => {
-    const fullName = `${lastName} ${firstName}`.trim();
+    setSaveError(null);
+    const lName = lastName.trim();
+    const fName = firstName.trim();
+    const patName = patronymic.trim();
+    if (!lName && !fName) {
+      setSaveError(language === 'ru' ? 'Введите фамилию и имя пациента.' : 'Familiya va ismni kiriting.');
+      setActiveTab('Основные');
+      return;
+    }
+    const cleanPhoneDigits = (phone || '').replace(/\D/g, '');
+    if (cleanPhoneDigits.length < 7) {
+      setSaveError(language === 'ru' ? 'Введите корректный номер телефона.' : 'To‘g‘ri telefon raqamini kiriting.');
+      setActiveTab('Основные');
+      return;
+    }
+
+    const fullName = [lName, fName, patName].filter(Boolean).join(' ');
     const svcLang: 'uz' | 'ru' | 'en' = serviceLang === 'Узбекский' ? 'uz' : serviceLang === 'English' ? 'en' : 'ru';
-    const parsedPercent = discount ? (parseInt(discount.replace(/[^0-9]/g, '')) || null) : null;
-    const updatedData: Patient = {
-      ...patient,
-      full_name: fullName || patient.full_name,
-      phone: phone || patient.phone,
-      gender: gender,
-      birth_date: birthDate,
-      notes: address || patient.notes || '',
+    const parsedPercent = discount ? (parseInt(discount.replace(/[^0-9]/g, ''), 10) || null) : null;
+    const validBirthDate = birthDate && /^\d{4}-\d{2}-\d{2}$/.test(birthDate) ? birthDate : undefined;
+
+    const dossierPayload = {
+      lastName: lName,
+      firstName: fName,
+      patronymic: patName,
+      extraPhone: extraPhone.trim(),
+      email: email.trim(),
+      address: address.trim(),
+      doctors,
+      source: source.trim(),
+      avatarColor: selectedColor,
+      notifySms,
+      notifyEmail,
+      notifyTg,
+      notifyWa,
+      discount: discount.trim(),
+      tags,
+      passportNumber: passportNumber.trim(),
+      passportIssued: passportIssued.trim(),
+      referredBy: referredBy.trim(),
+      isBlacklist,
+      enableGeneralSms,
+      enablePromo,
+      questionnaire: {
+        hiv,
+        hepC,
+        pressure,
+        asthma,
+        oncology,
+        bloodClot,
+        dizziness,
+        constantMeds,
+        dispensary,
+        stomaAllergy,
+        stomaBleeding,
+        stomaOther,
+        jawClick,
+        allAnesthetic,
+        allAntibiotics,
+        allIodine,
+        allPainkillers,
+        allPollen,
+        allFood,
+        allFur,
+        allOtherMeds,
+        allOtherSubstances,
+        allAdditional,
+        infarct,
+        myocardium,
+        diabetes,
+        ent,
+        tuberculosis,
+        pacemaker,
+        bloodGroup,
+        healthComplaints,
+        healthNotes,
+        womenDate,
+        womenCycle,
+        womenContraception,
+        womenPregnant,
+        womenFeeding,
+        womenNotes,
+      },
+    };
+
+    const patientPayload: Partial<Patient> = {
+      full_name: fullName,
+      phone: phone.trim(),
+      gender,
+      ...(validBirthDate ? { birth_date: validBirthDate } : {}),
+      notes: address.trim(),
+      category_status: tags[0] || patient?.category_status || 'Первичный',
       avatar_color: selectedColor,
       service_lang: svcLang,
-      default_percent: parsedPercent
+      default_percent: parsedPercent,
     };
+
+    setIsSaving(true);
     try {
-      await clinicApi.updatePatient(patient.id, updatedData);
-    } catch (e) {
-      console.warn('Backend updatePatient failed:', e);
+      if (isCreateMode || !patient?.id) {
+        await onSave(patientPayload as Patient, dossierPayload);
+        onClose();
+        return;
+      }
+
+      const updatedData: Patient = {
+        ...patient,
+        ...patientPayload,
+        full_name: fullName || patient.full_name,
+        phone: phone.trim() || patient.phone,
+      };
+      await clinicApi.updatePatient(patient.id, patientPayload);
+      clinicApi.savePatientProfileRecord(patient.id, dossierPayload);
+      await onSave(updatedData, dossierPayload);
+      onClose();
+    } catch (e: any) {
+      setSaveError(e?.message || (language === 'ru' ? 'Не удалось сохранить изменения.' : 'Ma’lumotlarni saqlab bo‘lmadi.'));
+    } finally {
+      setIsSaving(false);
     }
-    onSave(updatedData);
-    onClose();
   };
 
   const toggleMergeId = (id: number) => {
@@ -189,7 +459,7 @@ export default function PatientEditModal({
   };
 
   const handleMergeAction = async () => {
-    if (selectedMergeIds.length === 0) return;
+    if (!patient || selectedMergeIds.length === 0) return;
     const names = mergeCandidates.filter((c) => selectedMergeIds.includes(c.id)).map((c) => c.name).join(', ');
     const sumBalance = mergeCandidates.filter((c) => selectedMergeIds.includes(c.id)).reduce((s, c) => s + c.balance, 0) + Number(patient.balance || 0);
     if (!confirm(
@@ -213,14 +483,21 @@ export default function PatientEditModal({
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-slate-900/20 backdrop-blur-xs flex items-center justify-center p-2 sm:p-4 overflow-y-auto">
-      <div className="bg-white dark:bg-slate-900 rounded-2xl w-full max-w-5xl my-auto shadow-2xl flex flex-col max-h-[92vh] overflow-hidden border border-slate-200 dark:border-slate-800 text-xs text-slate-800 dark:text-slate-200 transition-colors">
+    <div
+      onClick={onClose}
+      className="fixed inset-0 z-50 bg-slate-900/20 backdrop-blur-xs flex items-center justify-center p-2 sm:p-4 overflow-y-auto"
+    >
+      <div
+        onClick={(e) => e.stopPropagation()}
+        className="bg-white dark:bg-slate-900 rounded-2xl w-full max-w-5xl my-auto shadow-2xl flex flex-col max-h-[92vh] overflow-hidden border border-slate-200 dark:border-slate-800 text-xs text-slate-800 dark:text-slate-200 transition-colors"
+      >
         {/* Modal Header */}
         <div className="flex items-center justify-between px-6 py-4 border-b border-slate-100 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-850">
           <h2 className="text-base font-bold text-slate-900 dark:text-white tracking-tight">{tk('patient')}</h2>
           <button
+            type="button"
             onClick={onClose}
-            className="p-1 rounded-lg text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition"
+            className="p-1 rounded-lg text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition cursor-pointer"
           >
             <X className="w-5 h-5" />
           </button>
@@ -228,11 +505,15 @@ export default function PatientEditModal({
 
         {/* Modal Tabs Bar */}
         <div className="flex items-center space-x-6 px-6 border-b border-slate-100 dark:border-slate-800 text-xs font-semibold bg-white dark:bg-slate-900">
-          {(['Основные', 'Дополнительно', 'Детали', 'Объединение'] as const).map((tab) => (
+          {(isCreateMode
+            ? (['Основные', 'Дополнительно', 'Детали'] as const)
+            : (['Основные', 'Дополнительно', 'Детали', 'Объединение'] as const)
+          ).map((tab) => (
             <button
               key={tab}
+              type="button"
               onClick={() => setActiveTab(tab)}
-              className={`py-3 transition border-b-2 ${
+              className={`py-3 transition border-b-2 cursor-pointer ${
                 activeTab === tab
                   ? 'border-blue-600 text-blue-600 dark:text-sky-400 font-bold'
                   : 'border-transparent text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-white'
@@ -395,12 +676,14 @@ export default function PatientEditModal({
                 </div>
 
                 <div>
-                  <label className="font-semibold text-slate-700 dark:text-slate-300 block mb-1">{tk('staff_3')}</label>
-                  <div className="p-2 bg-slate-50/50 border border-slate-200 rounded-xl flex flex-wrap items-center gap-1.5 min-h-[42px]">
+                  <label className="font-semibold text-slate-700 dark:text-slate-300 block mb-1">
+                    {tk('staff_3').replace('*', '')}
+                  </label>
+                  <div className="relative p-2 bg-slate-50/50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700 rounded-xl flex flex-wrap items-center gap-1.5 min-h-[42px]">
                     {doctors.map((doc) => (
                       <span
                         key={doc}
-                        className="inline-flex items-center space-x-1 px-2.5 py-1 rounded-lg bg-sky-100 text-sky-800 text-[11px] font-medium"
+                        className="inline-flex items-center space-x-1 px-2.5 py-1 rounded-lg bg-sky-100 dark:bg-sky-900/60 text-sky-800 dark:text-sky-200 text-[11px] font-medium"
                       >
                         <span>{doc}</span>
                         <button
@@ -414,14 +697,36 @@ export default function PatientEditModal({
                     ))}
                     <button
                       type="button"
-                      onClick={() => {
-                        const newDoc = prompt('Введите имя сотрудника/врача:');
-                        if (newDoc) setDoctors([...doctors, newDoc]);
-                      }}
-                      className="text-slate-400 hover:text-slate-600 text-xs px-1"
+                      onClick={() => setShowDoctorPicker((prev) => !prev)}
+                      className="text-slate-500 hover:text-blue-600 text-xs px-1 cursor-pointer font-semibold"
                     >
-                      + Добавить
+                      + {language === 'ru' ? 'Добавить' : 'Qo‘shish'}
                     </button>
+                    {showDoctorPicker && (
+                      <div className="absolute left-0 top-full mt-1 w-full bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl shadow-xl z-20 p-1.5 max-h-44 overflow-y-auto">
+                        {clinicDoctors.filter((d) => !doctors.includes(d)).length === 0 ? (
+                          <p className="text-[11px] text-slate-400 px-2 py-1.5">
+                            {language === 'ru' ? 'Нет доступных врачей' : 'Boshqa shifokor yo‘q'}
+                          </p>
+                        ) : (
+                          clinicDoctors
+                            .filter((d) => !doctors.includes(d))
+                            .map((d) => (
+                              <button
+                                key={d}
+                                type="button"
+                                onClick={() => {
+                                  setDoctors([...doctors, d]);
+                                  setShowDoctorPicker(false);
+                                }}
+                                className="w-full text-left px-2.5 py-1.5 rounded-lg text-xs hover:bg-blue-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 transition cursor-pointer"
+                              >
+                                {d}
+                              </button>
+                            ))
+                        )}
+                      </div>
+                    )}
                   </div>
                 </div>
 
@@ -533,11 +838,18 @@ export default function PatientEditModal({
                 <div>
                   <label className="font-semibold text-slate-700 dark:text-slate-300 block mb-1">Тэги</label>
                   <div className="relative">
-                    <select className="w-full p-2.5 bg-slate-50/50 border border-slate-200 rounded-xl outline-none">
-                      <option>VIP клиент</option>
-                      <option>Имплантация</option>
-                      <option>Брекеты / Ортодонтия</option>
-                      <option>Сложный случай</option>
+                    <select
+                      value={tags[0] || ''}
+                      onChange={(e) => setTags(e.target.value ? [e.target.value] : [])}
+                      className="w-full p-2.5 bg-slate-50/50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl outline-none"
+                    >
+                      <option value="">Tanlanmagan</option>
+                      <option value="Первичный">Первичный</option>
+                      <option value="Постоянный">Постоянный</option>
+                      <option value="VIP">VIP клиент</option>
+                      <option value="Имплантация">Имплантация</option>
+                      <option value="Брекеты / Ортодонтия">Брекеты / Ортодонтия</option>
+                      <option value="Сложный случай">Сложный случай</option>
                     </select>
                   </div>
                 </div>
@@ -925,7 +1237,7 @@ export default function PatientEditModal({
           )}
 
           {/* TAB 4: ОБЪЕДИНЕНИЕ (media_1788615685779.png) */}
-          {activeTab === 'Объединение' && (() => {
+          {!isCreateMode && patient && activeTab === 'Объединение' && (() => {
             const filtered = mergeCandidates.filter((c) => !searchMerge || c.name.toLowerCase().includes(searchMerge.toLowerCase()) || c.phone.includes(searchMerge));
             const initialsOf = (name: string) => name.trim().split(/\s+/).slice(0, 2).map((w) => w[0] || '').join('').toUpperCase();
             const selectedCands = mergeCandidates.filter((c) => selectedMergeIds.includes(c.id));
@@ -1038,43 +1350,56 @@ export default function PatientEditModal({
           })()}
         </div>
 
+        {/* Save error banner */}
+        {saveError && (
+          <div className="mx-6 mb-2 px-3.5 py-2.5 rounded-xl bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-900 text-rose-700 dark:text-rose-300 text-xs font-semibold">
+            {saveError}
+          </div>
+        )}
+
         {/* Modal Footer matching screenshots */}
         <div className="flex items-center justify-between px-6 py-4 border-t border-slate-100 dark:border-slate-800 bg-white dark:bg-slate-900">
-          {/* Delete Icon on Bottom-Left */}
-          <button
-            type="button"
-            onClick={async () => {
-              if (confirm('Вы действительно хотите удалить данного пациента?')) {
-                try {
-                  await clinicApi.deletePatient(patient.id);
-                } catch (e) {
-                  console.warn('Backend deletePatient failed:', e);
-                }
-                if (onDelete) onDelete();
-                onClose();
-              }
-            }}
-            className="p-2.5 bg-rose-500 hover:bg-rose-600 text-white rounded-xl shadow-xs transition cursor-pointer"
-            title="Удалить пациента"
-          >
-            <Trash2 className="w-4 h-4" />
-          </button>
+          {/* Delete Icon on Bottom-Left (ONLY in edit mode, never on create) */}
+          <div>
+            {!isCreateMode && patient?.id && onDelete && (
+              <button
+                type="button"
+                onClick={async () => {
+                  if (confirm('Вы действительно хотите удалить данного пациента?')) {
+                    try {
+                      await clinicApi.deletePatient(patient.id);
+                    } catch (e) {
+                      console.warn('Backend deletePatient failed:', e);
+                    }
+                    onDelete();
+                    onClose();
+                  }
+                }}
+                className="p-2.5 bg-rose-500 hover:bg-rose-600 text-white rounded-xl shadow-xs transition cursor-pointer"
+                title="Удалить пациента"
+              >
+                <Trash2 className="w-4 h-4" />
+              </button>
+            )}
+          </div>
 
           {/* Cancel and Save on Bottom-Right */}
           <div className="flex items-center space-x-2">
             <button
               type="button"
               onClick={onClose}
-              className="px-4 py-2 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 font-bold rounded-xl transition text-xs"
+              disabled={isSaving}
+              className="px-4 py-2 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 font-bold rounded-xl transition text-xs disabled:opacity-50 cursor-pointer"
             >
               {tk('cancel')}
             </button>
             <button
               type="button"
               onClick={handleSave}
-              className="px-5 py-2 bg-blue-600 hover:bg-blue-700 text-white font-bold rounded-xl shadow-xs transition text-xs"
+              disabled={isSaving}
+              className="px-5 py-2 bg-blue-600 hover:bg-blue-700 text-white font-bold rounded-xl shadow-xs transition text-xs disabled:opacity-50 cursor-pointer"
             >
-              {tk('save')}
+              {isSaving ? '...' : tk('save')}
             </button>
           </div>
         </div>

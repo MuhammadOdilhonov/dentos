@@ -24,7 +24,9 @@ import {
   AlertCircle,
   MessageSquare,
   Send,
-  CreditCard
+  CreditCard,
+  Volume2,
+  VolumeX
 } from 'lucide-react';
 import { clinicApi } from '../lib/api';
 import { Patient, Appointment, ClinicNotification } from '../lib/types';
@@ -60,10 +62,108 @@ export default function Header({ onOpenNewPatient, onSelectToday }: HeaderProps)
   const [notifications, setNotifications] = useState<ClinicNotification[]>([]);
   const [readNotifIds, setReadNotifIds] = useState<string[]>([]);
   const [notifLoading, setNotifLoading] = useState(false);
+  const [notifMuted, setNotifMuted] = useState(false);
 
   const notifStorageKey = `32desk_notif_read:${user?.clinicId || 'none'}:${user?.id || 'anon'}`;
+  const notifMuteKey = `32desk_notif_sound_muted:${user?.clinicId || 'none'}`;
+  const audioCtxRef = useRef<AudioContext | null>(null);
+  const seenNotifIdsRef = useRef<Set<string>>(new Set());
+  const notifInitializedRef = useRef(false);
+  const readNotifIdsRef = useRef<string[]>([]);
+  readNotifIdsRef.current = readNotifIds;
+  const notifMutedRef = useRef(false);
+  notifMutedRef.current = notifMuted;
 
   useEffect(() => {
+    if (typeof window === 'undefined') return;
+    try {
+      const mutedRaw = localStorage.getItem(notifMuteKey);
+      setNotifMuted(mutedRaw === '1');
+    } catch {}
+    const unlockAudio = () => {
+      try {
+        const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+        if (!AudioCtx) return;
+        if (!audioCtxRef.current) audioCtxRef.current = new AudioCtx();
+        if (audioCtxRef.current.state === 'suspended') {
+          void audioCtxRef.current.resume().catch(() => {});
+        }
+      } catch {}
+    };
+    window.addEventListener('pointerdown', unlockAudio, { passive: true });
+    window.addEventListener('keydown', unlockAudio, { passive: true });
+    return () => {
+      window.removeEventListener('pointerdown', unlockAudio);
+      window.removeEventListener('keydown', unlockAudio);
+    };
+  }, [notifMuteKey]);
+
+  const playSoftSmsChime = React.useCallback(async () => {
+    if (typeof window === 'undefined' || notifMutedRef.current) return;
+    try {
+      const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+      if (!AudioCtx) return;
+      if (!audioCtxRef.current) audioCtxRef.current = new AudioCtx();
+      const ctx = audioCtxRef.current;
+      if (ctx.state === 'suspended') {
+        await ctx.resume().catch(() => {});
+      }
+      const now = ctx.currentTime;
+      const playTone = (freq: number, startOffset: number, duration: number, peakGain: number, type: OscillatorType = 'triangle') => {
+        const osc = ctx.createOscillator();
+        const overtone = ctx.createOscillator();
+        const gain = ctx.createGain();
+        const overtoneGain = ctx.createGain();
+        osc.type = type;
+        osc.frequency.setValueAtTime(freq, now + startOffset);
+        overtone.type = 'sine';
+        overtone.frequency.setValueAtTime(freq * 2, now + startOffset);
+
+        gain.gain.setValueAtTime(0.0001, now + startOffset);
+        gain.gain.exponentialRampToValueAtTime(peakGain, now + startOffset + 0.02);
+        gain.gain.exponentialRampToValueAtTime(0.0001, now + startOffset + duration);
+
+        overtoneGain.gain.setValueAtTime(0.0001, now + startOffset);
+        overtoneGain.gain.exponentialRampToValueAtTime(peakGain * 0.28, now + startOffset + 0.015);
+        overtoneGain.gain.exponentialRampToValueAtTime(0.0001, now + startOffset + duration * 0.7);
+
+        osc.connect(gain);
+        overtone.connect(overtoneGain);
+        overtoneGain.connect(gain);
+        gain.connect(ctx.destination);
+
+        osc.start(now + startOffset);
+        overtone.start(now + startOffset);
+        osc.stop(now + startOffset + duration + 0.03);
+        overtone.stop(now + startOffset + duration + 0.03);
+      };
+      // ~1 sekundli aniq, lekin yoqimli SMS xabarnoma qo'ng'iroqcha ohangi (G5 -> B5 -> D6 -> G6)
+      playTone(784.0, 0.0, 0.34, 0.19);
+      playTone(987.77, 0.16, 0.36, 0.21);
+      playTone(1174.66, 0.33, 0.42, 0.22);
+      playTone(1567.98, 0.50, 0.52, 0.20, 'sine');
+    } catch {}
+  }, []);
+
+  const toggleNotifSound = () => {
+    setNotifMuted((prev) => {
+      const next = !prev;
+      if (typeof window !== 'undefined') {
+        try {
+          localStorage.setItem(notifMuteKey, next ? '1' : '0');
+        } catch {}
+      }
+      if (!next) {
+        notifMutedRef.current = false;
+        void playSoftSmsChime();
+      }
+      return next;
+    });
+  };
+
+  useEffect(() => {
+    notifInitializedRef.current = false;
+    seenNotifIdsRef.current = new Set();
     if (typeof window === 'undefined') return;
     try {
       const raw = localStorage.getItem(notifStorageKey);
@@ -72,7 +172,7 @@ export default function Header({ onOpenNewPatient, onSelectToday }: HeaderProps)
     } catch {
       setReadNotifIds([]);
     }
-  }, [notifStorageKey]);
+  }, [notifStorageKey, currentBranchId]);
 
   const loadNotifications = React.useCallback(async () => {
     if (!user?.clinicId) {
@@ -83,14 +183,32 @@ export default function Header({ onOpenNewPatient, onSelectToday }: HeaderProps)
     try {
       const list = await clinicApi.getNotifications(currentBranchId ?? undefined);
       setNotifications(list);
+      const readSet = new Set(readNotifIdsRef.current);
+      if (!notifInitializedRef.current) {
+        list.forEach((item) => seenNotifIdsRef.current.add(item.id));
+        notifInitializedRef.current = true;
+      } else {
+        const hasFreshUnread = list.some((item) => !seenNotifIdsRef.current.has(item.id) && !readSet.has(item.id));
+        list.forEach((item) => seenNotifIdsRef.current.add(item.id));
+        if (hasFreshUnread) {
+          playSoftSmsChime();
+        }
+      }
     } finally {
       setNotifLoading(false);
     }
-  }, [user?.clinicId, currentBranchId]);
+  }, [user?.clinicId, currentBranchId, playSoftSmsChime]);
 
   useEffect(() => {
     void loadNotifications();
-  }, [loadNotifications]);
+    if (!user?.clinicId) return;
+    const timer = setInterval(() => {
+      if (typeof document === 'undefined' || document.visibilityState === 'visible') {
+        void loadNotifications();
+      }
+    }, 15000);
+    return () => clearInterval(timer);
+  }, [loadNotifications, user?.clinicId]);
 
   useRealtimeSync(['appointments', 'patients'], () => {
     void loadNotifications();
@@ -526,15 +644,27 @@ export default function Header({ onOpenNewPatient, onSelectToday }: HeaderProps)
                     </span>
                   )}
                 </div>
-                {unreadNotifications.length > 0 && (
+                <div className="flex items-center gap-2">
                   <button
                     type="button"
-                    onClick={handleClearNotifications}
-                    className="text-[10px] text-blue-600 dark:text-sky-400 hover:underline font-semibold cursor-pointer"
+                    onClick={toggleNotifSound}
+                    className="p-1 rounded-md hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-500 dark:text-slate-400 transition cursor-pointer"
+                    title={notifMuted
+                      ? (language === 'ru' ? 'Включить звук' : language === 'en' ? 'Unmute chime' : 'Ovozni yoqish')
+                      : (language === 'ru' ? 'Выключить звук' : language === 'en' ? 'Mute chime' : 'Ovozni o‘chirish')}
                   >
-                    {tr('headerx.clear')}
+                    {notifMuted ? <VolumeX className="w-3.5 h-3.5 text-slate-400" /> : <Volume2 className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />}
                   </button>
-                )}
+                  {unreadNotifications.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={handleClearNotifications}
+                      className="text-[10px] text-blue-600 dark:text-sky-400 hover:underline font-semibold cursor-pointer"
+                    >
+                      {tr('headerx.clear')}
+                    </button>
+                  )}
+                </div>
               </div>
 
               <div className="space-y-1.5 max-h-80 overflow-y-auto pr-0.5">

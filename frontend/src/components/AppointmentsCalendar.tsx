@@ -114,37 +114,176 @@ export default function AppointmentsCalendar() {
   const [appointmentToUnblock, setAppointmentToUnblock] = useState<Appointment | null>(null);
 
   const loadSeqRef = React.useRef(0);
-  const dateParam = `${currentDate.getFullYear()}-${String(currentDate.getMonth() + 1).padStart(2, '0')}-${String(currentDate.getDate()).padStart(2, '0')}`;
+  const loadedDatesRef = React.useRef<Set<string>>(new Set());
+  const scopeKeyRef = React.useRef<string>('');
+  const [isInitialLoading, setIsInitialLoading] = useState(true);
+  const [isWindowLoading, setIsWindowLoading] = useState(false);
+  const [activeDateStrings, setActiveDateStrings] = useState<string[]>([]);
+
+  const toLocalDateStr = (d: Date) =>
+    `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+
+  const addDaysStr = (dateStr: string, delta: number): string => {
+    const [y, m, day] = dateStr.split('-').map(Number);
+    const d = new Date(y, (m || 1) - 1, day || 1);
+    d.setDate(d.getDate() + delta);
+    return toLocalDateStr(d);
+  };
+
+  const listDatesInRange = (fromStr: string, toStr: string): string[] => {
+    const [y1, m1, d1] = fromStr.split('-').map(Number);
+    const [y2, m2, d2] = toStr.split('-').map(Number);
+    const cur = new Date(y1, (m1 || 1) - 1, d1 || 1);
+    const end = new Date(y2, (m2 || 1) - 1, d2 || 1);
+    const out: string[] = [];
+    while (cur <= end && out.length < 62) {
+      out.push(toLocalDateStr(cur));
+      cur.setDate(cur.getDate() + 1);
+    }
+    return out;
+  };
+
+  const localAptDateStr = (startTime?: string) => {
+    if (!startTime) return '';
+    const d = new Date(startTime);
+    if (Number.isNaN(d.getTime())) return startTime.slice(0, 10);
+    return toLocalDateStr(d);
+  };
+
+  const mergeRangeAppointments = (
+    prev: Appointment[],
+    incoming: Appointment[],
+    fromStr: string,
+    toStr: string
+  ): Appointment[] => {
+    const map = new Map<number, Appointment>();
+    for (const a of prev) {
+      const ds = localAptDateStr(a.start_time);
+      if (ds >= fromStr && ds <= toStr) continue;
+      map.set(a.id, a);
+    }
+    for (const a of incoming) {
+      map.set(a.id, a);
+    }
+    return Array.from(map.values()).sort(
+      (a, b) => new Date(a.start_time).getTime() - new Date(b.start_time).getTime()
+    );
+  };
+
+  const dateParam = toLocalDateStr(currentDate);
+  const currentScopeKey = `${user?.clinicId || 0}:${currentBranchId || 'all'}`;
+
+  const fetchWindowMissing = async (seq: number, centerDate: string, branchFilter?: number) => {
+    const plusDates = listDatesInRange(addDaysStr(centerDate, 1), addDaysStr(centerDate, 7));
+    if (plusDates.some((ds) => !loadedDatesRef.current.has(ds))) {
+      const plusFrom = plusDates[0];
+      const plusTo = plusDates[plusDates.length - 1];
+      const plusData = await clinicApi.getAppointmentsRange(plusFrom, plusTo, branchFilter);
+      if (seq !== loadSeqRef.current) return;
+      plusDates.forEach((ds) => loadedDatesRef.current.add(ds));
+      setAppointments((prev) => mergeRangeAppointments(prev, plusData, plusFrom, plusTo));
+    }
+
+    const minusDates = listDatesInRange(addDaysStr(centerDate, -7), addDaysStr(centerDate, -1));
+    if (minusDates.some((ds) => !loadedDatesRef.current.has(ds))) {
+      const minusFrom = minusDates[0];
+      const minusTo = minusDates[minusDates.length - 1];
+      const minusData = await clinicApi.getAppointmentsRange(minusFrom, minusTo, branchFilter);
+      if (seq !== loadSeqRef.current) return;
+      minusDates.forEach((ds) => loadedDatesRef.current.add(ds));
+      setAppointments((prev) => mergeRangeAppointments(prev, minusData, minusFrom, minusTo));
+    }
+  };
 
   const loadData = async () => {
     const seq = ++loadSeqRef.current;
-    // Load ALL appointments so the calendar can render day / 3-day / week / month views.
-    const [empData, patData, aptData] = await Promise.all([
-      clinicApi.getEmployees(),
-      clinicApi.getPatients(),
-      clinicApi.getAppointments()
-    ]);
-    if (seq !== loadSeqRef.current) return;
-    setEmployees(empData);
-    setPatients(patData);
-    setAppointments(aptData);
+    const branchFilter = currentBranchId || undefined;
+    const scopeChanged = scopeKeyRef.current !== currentScopeKey;
+    if (scopeChanged) {
+      scopeKeyRef.current = currentScopeKey;
+      loadedDatesRef.current = new Set();
+      setIsInitialLoading(true);
+    }
+
+    const needEmployees = scopeChanged || employees.length === 0;
+    const needTargetDay = !loadedDatesRef.current.has(dateParam);
+
+    // 1. BIRINCHI: Faqat tanlangan kunning zapislarini (+ xodimlar agar hali kelmagan bo'lsa) darhol yuklaymiz
+    if (needEmployees || needTargetDay) {
+      if (needEmployees) setIsInitialLoading(true);
+      else setIsWindowLoading(true);
+
+      const [empData, dayApts] = await Promise.all([
+        needEmployees ? clinicApi.getEmployees(branchFilter) : Promise.resolve(null),
+        clinicApi.getAppointments(dateParam, branchFilter),
+      ]);
+      if (seq !== loadSeqRef.current) return;
+
+      if (empData) setEmployees(empData);
+      loadedDatesRef.current.add(dateParam);
+      setAppointments((prev) => mergeRangeAppointments(prev, dayApts, dateParam, dateParam));
+      setIsInitialLoading(false);
+      setIsWindowLoading(false);
+    } else {
+      setIsInitialLoading(false);
+    }
+
+    // 2. FONDA: Ko'k nuqta sanalari, bemorlar ro'yxati va +7 / -7 kunlik zapislar sekin chaqiriladi
+    clinicApi.getAppointmentActiveDates(branchFilter).then((dates) => {
+      if (seq === loadSeqRef.current) setActiveDateStrings(dates);
+    }).catch(() => {});
+
+    if (scopeChanged || patients.length === 0) {
+      clinicApi.getPatients().then((patData) => {
+        if (seq === loadSeqRef.current) setPatients(patData);
+      }).catch(() => {});
+    }
+
+    void fetchWindowMissing(seq, dateParam, branchFilter);
   };
 
   useEffect(() => {
-    loadData();
-  }, [dateParam]);
+    void loadData();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [dateParam, currentScopeKey]);
+
+  const handleViewRangeChange = React.useCallback(async (fromStr: string, toStr: string) => {
+    const dates = listDatesInRange(fromStr, toStr);
+    if (!dates.some((ds) => !loadedDatesRef.current.has(ds))) return;
+    const seq = loadSeqRef.current;
+    setIsWindowLoading(true);
+    try {
+      const rangeData = await clinicApi.getAppointmentsRange(fromStr, toStr, currentBranchId || undefined);
+      if (seq !== loadSeqRef.current) return;
+      dates.forEach((ds) => loadedDatesRef.current.add(ds));
+      setAppointments((prev) => mergeRangeAppointments(prev, rangeData, fromStr, toStr));
+    } finally {
+      if (seq === loadSeqRef.current) setIsWindowLoading(false);
+    }
+  }, [currentBranchId]);
 
   useRealtimeSync(['appointments', 'patients', 'employees'], async (changed) => {
     bustApiCache();
+    const branchFilter = currentBranchId || undefined;
     const tasks: Promise<void>[] = [];
     if (changed.includes('appointments')) {
-      tasks.push(clinicApi.getAppointments().then((d) => setAppointments(d)));
+      const wFrom = addDaysStr(dateParam, -7);
+      const wTo = addDaysStr(dateParam, 7);
+      loadedDatesRef.current = new Set(listDatesInRange(wFrom, wTo));
+      tasks.push(
+        clinicApi.getAppointmentsRange(wFrom, wTo, branchFilter).then((d) =>
+          setAppointments((prev) => mergeRangeAppointments(prev, d, wFrom, wTo))
+        )
+      );
+      tasks.push(
+        clinicApi.getAppointmentActiveDates(branchFilter).then((dates) => setActiveDateStrings(dates))
+      );
     }
     if (changed.includes('patients')) {
       tasks.push(clinicApi.getPatients().then((d) => setPatients(d)));
     }
     if (changed.includes('employees')) {
-      tasks.push(clinicApi.getEmployees().then((d) => setEmployees(d)));
+      tasks.push(clinicApi.getEmployees(branchFilter).then((d) => setEmployees(d)));
     }
     await Promise.all(tasks);
   });
@@ -725,6 +864,10 @@ export default function AppointmentsCalendar() {
             isWaitingOpen={isWaitingOpen}
             waitingCount={waitingItems.length}
             onToggleWaiting={() => setIsWaitingOpen((prev) => !prev)}
+            isLoading={isInitialLoading}
+            isWindowLoading={isWindowLoading}
+            activeDateStrings={activeDateStrings}
+            onViewRangeChange={handleViewRangeChange}
           />
         </div>
 

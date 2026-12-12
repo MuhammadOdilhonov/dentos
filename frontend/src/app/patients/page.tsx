@@ -2,7 +2,7 @@
 
 import React, { useState, useEffect, useMemo, useRef, useDeferredValue, Suspense } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
-import { clinicApi, bustApiCache } from '../../lib/api';
+import { clinicApi, bustApiCache, isDemoClinic } from '../../lib/api';
 import { useRealtimeSync } from '../../lib/realtime';
 import { Patient, Appointment } from '../../lib/types';
 import { buildPatientMatcher } from '../../lib/patientSearch';
@@ -71,21 +71,46 @@ function PatientsContent() {
   const patientIdParam = searchParams.get('patientId');
 
   const [patients, setPatients] = useState<Patient[]>([]);
-  const [appointments, setAppointments] = useState<Appointment[]>([]);
+  const [totalFilteredCount, setTotalFilteredCount] = useState<number>(0);
+  const [serverCounts, setServerCounts] = useState({
+    all: 0,
+    debt: 0,
+    stale: 0,
+    incomplete: 0,
+    good: 0
+  });
+  const [serverSourceCounts, setServerSourceCounts] = useState({
+    all: 0,
+    dentos: 0,
+    excel: 0
+  });
   const [search, setSearch] = useState('');
+  const deferredSearch = useDeferredValue(search);
   const [statusFilter, setStatusFilter] = useState<StatusFilterType>('all');
   const [sourceFilter, setSourceFilter] = useState<SourceFilterType>('all');
   const [categoryFilter, setCategoryFilter] = useState('All');
-  const [viewMode, setViewMode] = useState<'table' | 'cards'>('table');
+  const [viewByTab, setViewByTab] = useState<Record<TabType, 'table' | 'cards'>>({
+    list: 'table',
+    foto: 'cards',
+    rentgen: 'cards',
+    skan: 'cards',
+  });
+  const viewMode = viewByTab[activeTab] || (activeTab === 'list' ? 'table' : 'cards');
+  const setViewMode = (mode: 'table' | 'cards') => {
+    setViewByTab((prev) => ({ ...prev, [activeTab]: mode }));
+  };
   const [isNewPatientModalOpen, setIsNewPatientModalOpen] = useState(false);
 
   // Selected patient for viewing Photo / Rentgen / Skan
   const [selectedPatientForMedia, setSelectedPatientForMedia] = useState<Patient | null>(null);
 
-  // Infinite Scroll state: initial 12 items, loads 12 more on scroll
-  const [visibleCount, setVisibleCount] = useState<number>(PAGE_SIZE);
+  // Progressive 12-item server pagination + infinite scroll state
+  const [page, setPage] = useState<number>(1);
+  const [hasMore, setHasMore] = useState<boolean>(false);
+  const [isInitialLoading, setIsInitialLoading] = useState<boolean>(true);
   const [isLoadingMore, setIsLoadingMore] = useState<boolean>(false);
   const sentinelRef = useRef<HTMLDivElement>(null);
+  const pageReqSeqRef = useRef<number>(0);
 
   // Media presence (yashil ptichka) BAZADAN — re-render uchun hisoblagich
   const [mediaPresenceTick, setMediaPresenceTick] = useState(0);
@@ -100,7 +125,10 @@ function PatientsContent() {
     try {
       const res = await clinicApi.clearAllPatients();
       setPatients([]);
-      setAppointments([]);
+      setTotalFilteredCount(0);
+      setHasMore(false);
+      setServerCounts({ all: 0, debt: 0, stale: 0, incomplete: 0, good: 0 });
+      setServerSourceCounts({ all: 0, dentos: 0, excel: 0 });
       setIsClearAllModalOpen(false);
       setToastMessage(res.message || "Barcha bemorlar ma'lumotlari to‘liq o‘chirildi");
       setTimeout(() => setToastMessage(null), 3500);
@@ -111,23 +139,52 @@ function PatientsContent() {
     }
   };
 
-  // Load data
-  const reloadPatientsData = async () => {
-    const [pts, apts] = await Promise.all([
-      clinicApi.getPatients(),
-      clinicApi.getAppointments()
-    ]);
-    setPatients(pts || []);
-    setAppointments(apts || []);
-  };
+  // Load 12 patients per page from backend (tez va yengil)
+  const loadPatientsPage = React.useCallback(async (targetPage: number, reset: boolean) => {
+    const seq = ++pageReqSeqRef.current;
+    if (reset) {
+      setIsInitialLoading(true);
+    } else {
+      setIsLoadingMore(true);
+    }
+    try {
+      const resp = await clinicApi.getPatientsPage({
+        page: targetPage,
+        pageSize: PAGE_SIZE,
+        search: deferredSearch,
+        status: activeTab === 'list' ? statusFilter : 'all',
+        source: sourceFilter,
+      });
+      if (seq !== pageReqSeqRef.current) return;
+      const incoming = resp.results || [];
+      setPatients((prev) => {
+        if (reset) return incoming;
+        const existingIds = new Set(prev.map((p) => p.id));
+        return [...prev, ...incoming.filter((p) => !existingIds.has(p.id))];
+      });
+      setPage(resp.page || targetPage);
+      setHasMore(Boolean(resp.has_more));
+      setTotalFilteredCount(resp.total ?? incoming.length);
+      if (resp.counts) setServerCounts(resp.counts);
+      if (resp.source_counts) setServerSourceCounts(resp.source_counts);
+    } finally {
+      if (seq === pageReqSeqRef.current) {
+        setIsInitialLoading(false);
+        setIsLoadingMore(false);
+      }
+    }
+  }, [deferredSearch, statusFilter, sourceFilter, activeTab]);
 
   useEffect(() => {
-    void reloadPatientsData();
-  }, []);
+    const timer = setTimeout(() => {
+      void loadPatientsPage(1, true);
+    }, deferredSearch.trim() ? 180 : 0);
+    return () => clearTimeout(timer);
+  }, [loadPatientsPage, deferredSearch]);
 
   useRealtimeSync(['patients', 'appointments'], () => {
     bustApiCache();
-    void reloadPatientsData();
+    void loadPatientsPage(1, true);
   });
 
   // Foto/rentgen/skan tabida — har bemorda media bor-yo'qligini BAZADAN olamiz
@@ -143,149 +200,83 @@ function PatientsContent() {
     }
   }, [activeTab, user]);
 
-  // Sync selected patient from URL parameter
+  // Sync selected patient from URL parameter (yuklanmagan bo'lsa ham yakka o'zini olib keladi)
   useEffect(() => {
-    if (patientIdParam && patients.length > 0) {
-      const found = patients.find((p) => String(p.id) === String(patientIdParam));
-      if (found) {
-        setSelectedPatientForMedia(found);
-      }
-    } else if (!patientIdParam) {
+    if (!patientIdParam) {
       setSelectedPatientForMedia(null);
+      return;
     }
+    const found = patients.find((p) => String(p.id) === String(patientIdParam));
+    if (found) {
+      setSelectedPatientForMedia(found);
+      return;
+    }
+    let cancelled = false;
+    clinicApi.getPatientById(Number(patientIdParam)).then((pt) => {
+      if (!cancelled && pt) setSelectedPatientForMedia(pt);
+    }).catch(() => {});
+    return () => { cancelled = true; };
   }, [patientIdParam, patients]);
 
-  // Reset pagination count on search, filter, or tab change
-  useEffect(() => {
-    setVisibleCount(PAGE_SIZE);
-  }, [search, statusFilter, sourceFilter, categoryFilter, activeTab]);
-
-  const handleCreatePatient = async (patientData: Partial<Patient>) => {
+  const handleCreatePatient = async (patientData: Partial<Patient>, profileRecord?: Record<string, any>) => {
     const created = await clinicApi.createPatient(patientData);
+    if (created?.id && profileRecord) {
+      clinicApi.savePatientProfileRecord(created.id, profileRecord);
+    }
     setPatients((prev) => [created, ...prev]);
+    setTotalFilteredCount((c) => c + 1);
+    setServerCounts((prev) => ({ ...prev, all: prev.all + 1 }));
     setIsNewPatientModalOpen(false);
   };
 
-  // Analyze each patient for debt, stale unclosed appointments (> 1 day), and incomplete data
+  // Analyze each loaded patient using server-provided total_apts / has_stale
   const patientStats = useMemo(() => {
-    const oneDayAgo = Date.now() - 24 * 60 * 60 * 1000;
-
-    const aptsByPatient = new Map<number, Appointment[]>();
-    appointments.forEach((apt) => {
-      const list = aptsByPatient.get(apt.patient) || [];
-      list.push(apt);
-      aptsByPatient.set(apt.patient, list);
-    });
-
     return patients.map((p) => {
-      const pApts =
-        aptsByPatient.get(p.id) ||
-        appointments.filter((a) => a.patient_name.toLowerCase() === p.full_name.toLowerCase());
-
-      // 1. Check for stale unclosed appointments (> 1 day old)
-      const staleApt = pApts.find((a) => {
-        const isNotClosed = a.status !== 'completed' && a.status !== 'cancelled';
-        const aptTime = new Date(a.start_time).getTime();
-        return isNotClosed && !isNaN(aptTime) && aptTime < oneDayAgo;
-      });
-
-      // 2. Check for debt — 1 so'mdan kam (masalan -0.05) = yaxlitlash qoldig'i,
-      // qarzdor DEB sanalmaydi (32desk ham bularni 0 ko'rsatadi).
       const hasDebt = p.balance < -1;
-
-      // 3. Check for incomplete profile / data
-      // "TO'LIQMAS" FAQAT eng muhim aloqa maydoni — TELEFON yo'q bo'lsa (bemorga bog'lanib
-      // bo'lmaydi). Tug'ilgan sana va tibbiy tarix YANGI yoki Excel'dan IMPORT qilingan
-      // bemorda bo'lmasligi TABIIY (kelib davolangach to'ldiriladi) — ular "to'liqmas" EMAS.
-      // Shu sabab import qilingan bemorlar endi binafsha ("to'liqmas") ko'rinmaydi.
       const missingFields: string[] = [];
       const hasPhone = p.phone && p.phone.trim().replace(/[^0-9]/g, '').length >= 7;
       if (!hasPhone) {
         missingFields.push(tr('patients.phone'));
       }
       const isIncomplete = !hasPhone;
-
-      // 4. Good / Active
-      const isGood = !hasDebt && !staleApt && !isIncomplete;
+      const hasStale = Boolean(p.has_stale);
+      const isGood = !hasDebt && !hasStale && !isIncomplete;
 
       let primaryStatus: 'debt' | 'stale' | 'incomplete' | 'good' = 'good';
       if (hasDebt) primaryStatus = 'debt';
-      else if (staleApt) primaryStatus = 'stale';
+      else if (hasStale) primaryStatus = 'stale';
       else if (isIncomplete) primaryStatus = 'incomplete';
 
       return {
         patient: p,
         hasDebt,
-        staleApt,
+        staleApt: hasStale,
         isIncomplete,
         missingFields,
         isGood,
         primaryStatus,
-        totalApts: pApts.length
+        totalApts: Number(p.total_apts ?? 0)
       };
     });
-  }, [patients, appointments, language]);
+  }, [patients, language]);
 
-  // Status counts for filters
-  const counts = useMemo(() => {
-    return {
-      all: patientStats.length,
-      debt: patientStats.filter((s) => s.hasDebt).length,
-      stale: patientStats.filter((s) => !!s.staleApt).length,
-      incomplete: patientStats.filter((s) => s.isIncomplete).length,
-      good: patientStats.filter((s) => s.isGood).length
-    };
-  }, [patientStats]);
+  const counts = serverCounts;
+  const sourceCounts = serverSourceCounts;
 
-  // Manba (Dentos vs Excel) bo'yicha hisob
-  const sourceCounts = useMemo(() => {
-    const dentos = patients.filter((p) => p.source !== 'excel').length;
-    const excel = patients.filter((p) => p.source === 'excel').length;
-    return {
-      all: patients.length,
-      dentos,
-      excel
-    };
-  }, [patients]);
-
-  // Deferred search keeps typing responsive on large patient lists (filtering runs at low priority)
-  const deferredSearch = useDeferredValue(search);
-
-  // Filtered list based on search, category, status and source
   const filteredList = useMemo(() => {
-    // Build the search matcher ONCE per query (not once per patient) — big speed win on long lists
-    const matcher = deferredSearch.trim() ? buildPatientMatcher(deferredSearch) : null;
-    return patientStats.filter(({ patient: p, hasDebt, staleApt, isIncomplete, isGood }) => {
-      if (sourceFilter === 'dentos' && p.source === 'excel') return false;
-      if (sourceFilter === 'excel' && p.source !== 'excel') return false;
-      if (categoryFilter !== 'All' && categoryFilter !== 'Все' && p.category_status !== categoryFilter) {
-        return false;
-      }
-      if (statusFilter === 'debt' && !hasDebt) return false;
-      if (statusFilter === 'stale_appointments' && !staleApt) return false;
-      if (statusFilter === 'incomplete_profile' && !isIncomplete) return false;
-      if (statusFilter === 'good' && !isGood) return false;
+    if (categoryFilter === 'All' || categoryFilter === 'Все') return patientStats;
+    return patientStats.filter(({ patient: p }) => p.category_status === categoryFilter);
+  }, [patientStats, categoryFilter]);
 
-      if (matcher) {
-        return matcher(p);
-      }
-      return true;
-    });
-  }, [patientStats, sourceFilter, categoryFilter, statusFilter, deferredSearch]);
-
-  // Infinite Scroll IntersectionObserver
+  // Infinite Scroll IntersectionObserver: loads next 12 patients cleanly
   useEffect(() => {
     const sentinel = sentinelRef.current;
     if (!sentinel) return;
 
     const observer = new IntersectionObserver(
       (entries) => {
-        if (entries[0].isIntersecting && visibleCount < filteredList.length) {
-          setIsLoadingMore(true);
-          setTimeout(() => {
-            setVisibleCount((prev) => Math.min(prev + PAGE_SIZE, filteredList.length));
-            setIsLoadingMore(false);
-          }, 250);
+        if (entries[0].isIntersecting && hasMore && !isLoadingMore && !isInitialLoading) {
+          void loadPatientsPage(page + 1, false);
         }
       },
       { rootMargin: '300px' }
@@ -293,7 +284,7 @@ function PatientsContent() {
 
     observer.observe(sentinel);
     return () => observer.disconnect();
-  }, [visibleCount, filteredList.length, viewMode, activeTab]);
+  }, [hasMore, isLoadingMore, isInitialLoading, page, loadPatientsPage, viewMode, activeTab]);
 
   // Handle Tab Switch
   const switchTab = (newTab: TabType) => {
@@ -337,30 +328,32 @@ function PatientsContent() {
     );
   }
 
-  // Currently visible items for infinite scroll
-  const displayedPatients = filteredList.slice(0, visibleCount);
+  const displayedPatients = filteredList;
+  const totalDisplayCount = totalFilteredCount || filteredList.length;
 
-  // Infinite-scroll sentinel — ham card, ham jadval ko'rinishida ishlatiladi (bitta ref).
+  // Infinite-scroll sentinel — ham card, ham jadval ko'rinishida ishlatiladi (12 tadan serverdan keladi).
   const loadMoreSentinel = (
     <div ref={sentinelRef} className="py-8 flex flex-col items-center justify-center space-y-3">
-      {visibleCount < filteredList.length ? (
+      {hasMore ? (
         <div className="flex flex-col items-center space-y-2">
           <div className="flex items-center space-x-2 text-xs font-bold text-blue-600 dark:text-sky-400">
-            <div className="w-4 h-4 border-2 border-blue-600 border-t-transparent rounded-full animate-spin" />
-            <span>{tk('pt_loading_more')} ({displayedPatients.length} / {filteredList.length})</span>
+            {isLoadingMore && <div className="w-4 h-4 border-2 border-blue-600 border-t-transparent rounded-full animate-spin" />}
+            <span>{tk('pt_loading_more')} ({displayedPatients.length} / {totalDisplayCount})</span>
           </div>
           <button
-            onClick={() => setVisibleCount((prev) => Math.min(prev + PAGE_SIZE, filteredList.length))}
-            className="px-4 py-2 rounded-xl text-xs font-bold bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 transition"
+            type="button"
+            disabled={isLoadingMore}
+            onClick={() => void loadPatientsPage(page + 1, false)}
+            className="px-4 py-2 rounded-xl text-xs font-bold bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 transition disabled:opacity-50 cursor-pointer"
           >
-            {tk('pt_show_more')}
+            {tk('pt_show_more')} (+12)
           </button>
         </div>
-      ) : (
+      ) : !isInitialLoading ? (
         <div className="text-center text-xs font-medium text-slate-400 py-2">
-          {tk('pt_all_loaded').replace('{n}', String(filteredList.length))}
+          {tk('pt_all_loaded').replace('{n}', String(displayedPatients.length))}
         </div>
-      )}
+      ) : null}
     </div>
   );
 
@@ -435,7 +428,7 @@ function PatientsContent() {
               )}
             </h1>
             <span className="px-2.5 py-0.5 rounded-full text-xs font-bold bg-blue-50 dark:bg-blue-950/60 text-blue-600 dark:text-blue-400 border border-blue-200 dark:border-blue-800">
-              {filteredList.length} {tk('pt_cnt_patients')}
+              {totalDisplayCount} {tk('pt_cnt_patients')}
             </span>
             {isSuperAdmin && (
               <span className="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700">
@@ -448,7 +441,8 @@ function PatientsContent() {
             )}
             {activeTab !== 'list' && (() => {
               const totals = clinicApi.getMediaTotals();
-              const n = totals ? (activeTab === 'foto' ? totals.foto : activeTab === 'rentgen' ? totals.rentgen : totals.skan) : 0;
+              const backendCount = totals ? (activeTab === 'foto' ? totals.foto : activeTab === 'rentgen' ? totals.rentgen : totals.skan) : 0;
+              const n = isDemoClinic() && backendCount === 0 ? 1 : backendCount;
               return (
                 <span className="px-2.5 py-0.5 rounded-full text-xs font-bold bg-emerald-50 dark:bg-emerald-950/60 text-emerald-600 dark:text-emerald-400 border border-emerald-200 dark:border-emerald-800 inline-flex items-center gap-1" title={tk('pt_media_has')}>
                   <Check className="w-3 h-3" strokeWidth={4} />
@@ -468,36 +462,36 @@ function PatientsContent() {
           </p>
         </div>
 
-        {/* Top Right Controls: Table/Cards toggle (in list mode) & New Patient Button */}
+        {/* Top Right Controls: Table/Cards toggle (in all tabs: list, foto, rentgen, skan) & New Patient Button */}
         <div className="flex items-center gap-2.5">
-          {activeTab === 'list' && (
-            <div className="flex items-center bg-slate-100 dark:bg-slate-800 p-1 rounded-xl border border-slate-200 dark:border-slate-700">
-              <button
-                onClick={() => setViewMode('table')}
-                className={`p-1.5 rounded-lg text-xs font-semibold transition flex items-center gap-1.5 ${
-                  viewMode === 'table'
-                    ? 'bg-white dark:bg-slate-700 text-blue-600 dark:text-white shadow-xs'
-                    : 'text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'
-                }`}
-                title={tk('pt_view_table')}
-              >
-                <List className="w-4 h-4" />
-                <span className="text-[11px] font-bold hidden sm:inline">{tk('pt_view_table')}</span>
-              </button>
-              <button
-                onClick={() => setViewMode('cards')}
-                className={`p-1.5 rounded-lg text-xs font-semibold transition flex items-center gap-1.5 ${
-                  viewMode === 'cards'
-                    ? 'bg-white dark:bg-slate-700 text-blue-600 dark:text-white shadow-xs'
-                    : 'text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'
-                }`}
-                title={tk('pt_view_cards')}
-              >
-                <LayoutGrid className="w-4 h-4" />
-                <span className="text-[11px] font-bold hidden sm:inline">{tk('pt_view_cards')}</span>
-              </button>
-            </div>
-          )}
+          <div className="flex items-center bg-slate-100 dark:bg-slate-800 p-1 rounded-xl border border-slate-200 dark:border-slate-700">
+            <button
+              type="button"
+              onClick={() => setViewMode('table')}
+              className={`p-1.5 rounded-lg text-xs font-semibold transition flex items-center gap-1.5 cursor-pointer ${
+                viewMode === 'table'
+                  ? 'bg-white dark:bg-slate-700 text-blue-600 dark:text-white shadow-xs'
+                  : 'text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'
+              }`}
+              title={tk('pt_view_table')}
+            >
+              <List className="w-4 h-4" />
+              <span className="text-[11px] font-bold hidden sm:inline">{tk('pt_view_table')}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setViewMode('cards')}
+              className={`p-1.5 rounded-lg text-xs font-semibold transition flex items-center gap-1.5 cursor-pointer ${
+                viewMode === 'cards'
+                  ? 'bg-white dark:bg-slate-700 text-blue-600 dark:text-white shadow-xs'
+                  : 'text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'
+              }`}
+              title={tk('pt_view_cards')}
+            >
+              <LayoutGrid className="w-4 h-4" />
+              <span className="text-[11px] font-bold hidden sm:inline">{tk('pt_view_cards')}</span>
+            </button>
+          </div>
 
           <button
             onClick={() => setIsNewPatientModalOpen(true)}
@@ -627,9 +621,28 @@ function PatientsContent() {
       </div>
 
       {/* ───────────────────────────────────────────────────────── */}
-      {/* 4. PATIENT CARDS GALLERY (Cards View with Infinite Scroll) */}
+      {/* 4. PATIENT CARDS GALLERY (Cards View or Foto tab)         */}
       {/* ───────────────────────────────────────────────────────── */}
-      {viewMode === 'cards' || activeTab !== 'list' ? (
+      {isInitialLoading && displayedPatients.length === 0 ? (
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
+          {Array.from({ length: 8 }).map((_, idx) => (
+            <div
+              key={idx}
+              className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#1E293B] p-5 space-y-3 animate-pulse"
+            >
+              <div className="flex items-center gap-3">
+                <div className="w-11 h-11 rounded-2xl bg-slate-200 dark:bg-slate-700 shrink-0" />
+                <div className="flex-1 space-y-2">
+                  <div className="h-3.5 w-32 rounded bg-slate-200 dark:bg-slate-700" />
+                  <div className="h-2.5 w-20 rounded bg-slate-100 dark:bg-slate-800" />
+                </div>
+              </div>
+              <div className="h-3 w-28 rounded bg-slate-100 dark:bg-slate-800" />
+              <div className="h-7 w-full rounded-xl bg-slate-100 dark:bg-slate-800" />
+            </div>
+          ))}
+        </div>
+      ) : viewMode === 'cards' ? (
         <div className="space-y-6">
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
             {displayedPatients.map(({ patient: p, hasDebt, staleApt, isIncomplete, missingFields, primaryStatus }) => {
@@ -793,11 +806,12 @@ function PatientsContent() {
         </div>
       ) : (
         /* ───────────────────────────────────────────────────────── */
-        /* 6. TABLE VIEW (In 'list' mode if table is selected)       */
+        /* 6. TABLE VIEW (list / foto / rentgen / skan)               */
         /* ───────────────────────────────────────────────────────── */
         <>
         <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-xs overflow-hidden">
           <div className="overflow-x-auto">
+            {activeTab === 'list' ? (
             <table className="w-full text-left border-collapse text-xs">
               <thead>
                 <tr className="border-b border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-800/30 text-slate-500 dark:text-slate-400 font-bold uppercase tracking-wider text-[11px]">
@@ -812,10 +826,10 @@ function PatientsContent() {
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                {displayedPatients.map(({ patient: p, hasDebt, staleApt, isIncomplete, missingFields, primaryStatus, totalApts }) => (
+                {displayedPatients.map(({ patient: p, primaryStatus, totalApts }) => (
                   <tr
                     key={p.id}
-                    onClick={() => router.push(`/patients/${p.id}`)}
+                    onClick={() => handleCardClick(p)}
                     className="hover:bg-slate-50/80 dark:hover:bg-slate-800/50 transition cursor-pointer group"
                   >
                     <td className="py-3.5 px-4 text-center">
@@ -856,7 +870,6 @@ function PatientsContent() {
                       {totalApts} {tk('pt_cnt_visits')}
                     </td>
                     <td className="py-3.5 px-4">
-                      {/* Qarz/balans — rangli nuqta; ustiga kelganda (hover) summa chiqadi */}
                       {(() => {
                         const amountText = p.balance < 0
                           ? `${tk('pt_debt_label')}${Math.abs(p.balance).toLocaleString()} UZS`
@@ -890,9 +903,9 @@ function PatientsContent() {
                       <button
                         onClick={(e) => {
                           e.stopPropagation();
-                          router.push(`/patients/${p.id}`);
+                          handleCardClick(p);
                         }}
-                        className="px-3 py-1 bg-slate-100 dark:bg-slate-800 group-hover:bg-blue-600 group-hover:text-white rounded-lg text-xs font-semibold text-slate-600 dark:text-slate-300 transition"
+                        className="px-3 py-1 bg-slate-100 dark:bg-slate-800 group-hover:bg-blue-600 group-hover:text-white rounded-lg text-xs font-semibold text-slate-600 dark:text-slate-300 transition cursor-pointer"
                       >
                         {tk('pt_chart')}
                       </button>
@@ -901,6 +914,152 @@ function PatientsContent() {
                 ))}
               </tbody>
             </table>
+            ) : (
+            /* Foto / Rentgen / Skan uchun jadval — aynan kartochkada chiqadigan ma'lumotlar */
+            <table className="w-full text-left border-collapse text-xs">
+              <thead>
+                <tr className="border-b border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-800/30 text-slate-500 dark:text-slate-400 font-bold uppercase tracking-wider text-[11px]">
+                  <th className="py-3 px-4">{tk('pt_col_patient')}</th>
+                  {activeTab !== 'foto' && <th className="py-3 px-4">{tk('pt_col_phone')}</th>}
+                  <th className="py-3 px-4">{tk('pt_col_category')}</th>
+                  <th className="py-3 px-4">
+                    {activeTab === 'foto' ? tk('pt_badge_foto') : activeTab === 'rentgen' ? tk('pt_rentgen_short') : tk('pt_scanner')}
+                  </th>
+                  <th className="py-3 px-4 text-right">{tk('pt_col_action')}</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                {displayedPatients.map(({ patient: p }) => {
+                  const nameParts = p.full_name?.trim().split(' ').filter(Boolean) || [];
+                  const initials =
+                    nameParts.length >= 2
+                      ? (nameParts[0][0] + nameParts[1][0]).toUpperCase()
+                      : (nameParts[0]?.slice(0, 2) || 'BM').toUpperCase();
+                  const media = clinicApi.getPatientMediaPresence(p.id);
+                  const hasThisMedia =
+                    activeTab === 'foto'
+                      ? media?.foto
+                      : activeTab === 'rentgen'
+                      ? media?.rentgen
+                      : media?.skan;
+                  const subLabel =
+                    activeTab === 'foto'
+                      ? tk('pt_card_foto')
+                      : activeTab === 'rentgen'
+                      ? tk('pt_card_rentgen')
+                      : tk('pt_scanner');
+                  const badgeTitle =
+                    activeTab === 'foto'
+                      ? tk('pt_badge_foto')
+                      : activeTab === 'rentgen'
+                      ? tk('pt_rentgen_short')
+                      : tk('pt_scanner');
+                  const actionHint =
+                    activeTab === 'foto'
+                      ? tk('pt_open_arrow')
+                      : activeTab === 'rentgen'
+                      ? tk('pt_analyze_arrow')
+                      : '3D →';
+
+                  return (
+                    <tr
+                      key={p.id}
+                      onClick={() => handleCardClick(p)}
+                      className="hover:bg-slate-50/80 dark:hover:bg-slate-800/50 transition cursor-pointer group"
+                    >
+                      <td className="py-3 px-4">
+                        <div className="flex items-center gap-3">
+                          {activeTab === 'foto' ? (
+                            <div className="w-20 shrink-0 rounded-lg overflow-hidden border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/60">
+                              <PhotoProtocolFirstPage patientId={p.id} />
+                            </div>
+                          ) : (
+                            <div
+                              className={`w-9 h-9 rounded-xl font-black text-[11px] flex items-center justify-center shrink-0 shadow-xs ${
+                                activeTab === 'rentgen'
+                                  ? 'bg-gradient-to-tr from-emerald-600 to-teal-400 text-white'
+                                  : 'bg-gradient-to-tr from-violet-600 to-indigo-400 text-white'
+                              }`}
+                            >
+                              {initials}
+                            </div>
+                          )}
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              <span className="font-bold text-slate-900 dark:text-white group-hover:text-blue-600 dark:group-hover:text-sky-400 transition">
+                                {p.full_name}
+                              </span>
+                              <span className="text-[11px] font-mono text-slate-400">#{p.id}</span>
+                              {isSuperAdmin && (p.source === 'excel' ? (
+                                <span className="px-1.5 py-0.2 rounded text-[9px] font-bold bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 shrink-0">Excel (Yuklangan)</span>
+                              ) : (
+                                <span className="px-1.5 py-0.2 rounded text-[9px] font-bold bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300 border border-blue-200 dark:border-blue-800 shrink-0">Dentos (Yaratilgan)</span>
+                              ))}
+                            </div>
+                            <span className="text-[11px] text-slate-400 block mt-0.5">{subLabel}</span>
+                          </div>
+                        </div>
+                      </td>
+                      {activeTab !== 'foto' && (
+                        <td className="py-3 px-4 font-mono text-slate-600 dark:text-slate-300">
+                          <div className="inline-flex items-center gap-1.5">
+                            <Phone className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                            <span>{p.phone || tk('pt_no_phone')}</span>
+                          </div>
+                        </td>
+                      )}
+                      <td className="py-3 px-4">
+                        <span className="text-[10px] font-bold px-2.5 py-0.5 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300">
+                          {p.category_status || 'Oddiy'}
+                        </span>
+                      </td>
+                      <td className="py-3 px-4">
+                        <div
+                          className={`inline-flex items-center gap-2 px-2.5 py-1.5 rounded-xl border text-[11px] font-semibold ${
+                            activeTab === 'foto'
+                              ? 'bg-indigo-50/80 dark:bg-indigo-950/40 border-indigo-100 dark:border-indigo-900/60 text-indigo-700 dark:text-indigo-300'
+                              : activeTab === 'rentgen'
+                              ? 'bg-emerald-50/80 dark:bg-emerald-950/40 border-emerald-100 dark:border-emerald-900/60 text-emerald-700 dark:text-emerald-300'
+                              : 'bg-violet-50/80 dark:bg-violet-950/40 border-violet-100 dark:border-violet-900/60 text-violet-700 dark:text-violet-300'
+                          }`}
+                        >
+                          {activeTab === 'foto' ? (
+                            <Camera className="w-3.5 h-3.5 text-indigo-500 shrink-0" />
+                          ) : activeTab === 'rentgen' ? (
+                            <Activity className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+                          ) : (
+                            <Box className="w-3.5 h-3.5 text-violet-500 shrink-0" />
+                          )}
+                          <span>{badgeTitle}</span>
+                          <span
+                            title={hasThisMedia ? tk('pt_media_has') : tk('pt_media_none')}
+                            className={`inline-flex items-center justify-center w-4 h-4 rounded-full shrink-0 ring-2 ring-white dark:ring-slate-900 ${
+                              hasThisMedia ? 'bg-emerald-500' : 'bg-slate-300 dark:bg-slate-600'
+                            }`}
+                          >
+                            {hasThisMedia && <Check className="w-2.5 h-2.5 text-white" strokeWidth={4} />}
+                          </span>
+                        </div>
+                      </td>
+                      <td className="py-3 px-4 text-right">
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            handleCardClick(p);
+                          }}
+                          className="inline-flex items-center gap-1 px-3 py-1.5 bg-slate-100 dark:bg-slate-800 group-hover:bg-blue-600 group-hover:text-white rounded-lg text-xs font-bold text-blue-600 dark:text-sky-400 transition cursor-pointer"
+                        >
+                          <span>{tk('pt_open')}</span>
+                          <span className="text-[10px] opacity-80">({actionHint})</span>
+                        </button>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+            )}
           </div>
         </div>
         {/* Infinite scroll sentinel (jadval ko'rinishi) */}

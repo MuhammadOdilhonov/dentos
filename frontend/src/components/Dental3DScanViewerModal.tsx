@@ -25,6 +25,7 @@ import {
 } from 'lucide-react';
 import { useI18n } from '../lib/i18n';
 import { dentalMediaStore } from '../lib/dentalMediaStore';
+import { isDemoClinic } from '../lib/api';
 
 export interface ScanMeshItem {
   id: string;
@@ -403,6 +404,38 @@ export default function Dental3DScanViewerModal({
       if (isMounted) {
         if (found && found.file) {
           handleProcessFile(found.file, found.fileName, true);
+        } else if (isDemoClinic() && hasScan) {
+          // Demo namuna bemor (#37): real STL fayllarini brauzerda darhol ko'rsatamiz
+          try {
+            setLoadingProgress(language === 'ru' ? 'Загрузка 3D моделей (STL)...' : '3D modellar yuklanmoqda (STL)...');
+            const demoUrls = [
+              { name: 'maxillary.stl', url: '/stl/maxillary.stl' },
+              { name: 'mandibular.stl', url: '/stl/mandibular.stl' },
+              { name: 'occlusion.stl', url: '/stl/occlusion.stl' },
+            ];
+            const buffers: Array<{ name: string; buffer: ArrayBuffer; size: number }> = [];
+            let totalBytes = 0;
+            for (const item of demoUrls) {
+              const r = await fetch(item.url);
+              if (r.ok) {
+                const buf = await r.arrayBuffer();
+                buffers.push({ name: item.name, buffer: buf, size: buf.byteLength });
+                totalBytes += buf.byteLength;
+              }
+            }
+            if (isMounted && buffers.length > 0) {
+              setActiveFileName('160926_Demo_3D_Intraoral_Scan.zip');
+              setTotalFileSize(totalBytes);
+              await loadStlBuffers(buffers);
+            }
+          } catch (e) {
+            console.error('Demo STL fetch error:', e);
+          } finally {
+            if (isMounted) {
+              setLoading(false);
+              setLoadingProgress('');
+            }
+          }
         } else {
           setLoading(false);
           setLoadingProgress('');

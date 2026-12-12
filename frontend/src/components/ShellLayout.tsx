@@ -98,8 +98,11 @@ function ShellContent({ children }: { children: React.ReactNode }) {
     );
   }
 
-  const handleSavePatient = async (patientData: Partial<Patient>) => {
-    await clinicApi.createPatient(patientData);
+  const handleSavePatient = async (patientData: Partial<Patient>, profileRecord?: Record<string, any>) => {
+    const created = await clinicApi.createPatient(patientData);
+    if (created?.id && profileRecord) {
+      clinicApi.savePatientProfileRecord(created.id, profileRecord);
+    }
     setIsNewPatientOpen(false);
   };
 

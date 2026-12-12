@@ -1962,7 +1962,7 @@ export default function DirectorDashboard() {
                         <div className="flex items-center justify-between mb-1.5">
                           <span className="text-xs font-bold text-slate-800 dark:text-slate-200 flex items-center gap-1.5">
                             <Building2 className="w-3.5 h-3.5 text-blue-500" />
-                            {b.name} filiali
+                            {/filial/i.test(b.name) ? b.name : `${b.name} filiali`}
                           </span>
                           <span className="text-xs font-mono font-bold text-blue-600 dark:text-sky-400">
                             {formatMoney(val)} UZS

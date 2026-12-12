@@ -5,7 +5,7 @@ import {
   Employee, Patient, Appointment, FinancialTransaction,
   ClinicTask, WarehouseItem, DentalLabOrder, DashboardStats,
   NaryadDraftItem, NaryadLogEntry, NaryadCatalogItem, DoctorNaryadAssignment,
-  TreatmentPlanStage, DentalTechnician, PlatformSetting, DoctorCertificate, DoctorDiploma,
+  TreatmentPlan, TreatmentPlanStage, DentalTechnician, PlatformSetting, DoctorCertificate, DoctorDiploma,
   TechnicianPriceItem, ClinicTenant, ClinicDossierData, ClinicStorageDetail, WorkplaceItem, SpecialtyItem,
   EmployeeScheduleInterval, EmployeeDaySchedule, Branch, ServiceCategory
 } from './types';
@@ -96,6 +96,78 @@ const DEMO_SAMPLE_PHOTO_DOC = [
 const DEMO_SAMPLE_SCAN = { hasScan: true, scanDate: '2026-10-10', fileName: 'demo_maxillary.stl', notes: 'Demo 3D intraoral skan namunasi.' };
 // Demo'dagi OXIRGI bemor (clinic 1 ichidagi eng katta id) — namuna media shunga biriktiriladi.
 const DEMO_SAMPLE_PATIENT_ID = 37;
+
+const DEMO_SAMPLE_TOOTH_CHART: Record<string, any> = {
+  16: { status: 'caries', diagnosis: 'Karies 16', doctor: 'Sardor Alimov', date: '2026-12-10' },
+  17: { status: 'filling', diagnosis: 'Estelite Restavratsiya', doctor: 'Sardor Alimov', date: '2026-12-08' },
+  26: { status: 'crown', diagnosis: 'Tsirkoniy Prettau', doctor: 'Server Usmanov', date: '2026-12-05' },
+  46: { status: 'implant', diagnosis: 'Osstem TS-III Implant', doctor: 'Sardor Alimov', date: '2026-12-02' },
+  38: { status: 'missing', diagnosis: 'Olingan tish', doctor: 'Sardor Alimov', date: '2026-11-28' },
+};
+
+const DEMO_SAMPLE_FULL_PLANS: TreatmentPlan[] = [
+  {
+    id: 37001,
+    patient: DEMO_SAMPLE_PATIENT_ID,
+    title: 'Kompleks davolash va reabilitatsiya',
+    doctor_name: 'Sardor Alimov',
+    freeze_prices: true,
+    created_at: '2026-12-10T10:30:00Z',
+    active_variant_id: 'v-1',
+    stages: [],
+    variants: [
+      {
+        id: 'v-1',
+        name: '1-variant',
+        stages: [
+          {
+            id: 101,
+            title: 'Bosqich 1',
+            description: 'Diagnostika, gigiyena va terapiya',
+            cost: 2900000,
+            status: 'В процессе',
+            doctor: 'Sardor Alimov',
+            procedures: [
+              { id: 'p-1', title: 'Konsultatsiya + 3D KT rentgen tahlili', teeth: '18-48', duration: '30 min', quantity: 1, price: 300000, doctor: 'Sardor Alimov' },
+              { id: 'p-2', title: 'Professional gigiyena (AirFlow GBT protokol)', teeth: '18-48', duration: '45 min', quantity: 1, price: 900000, doctor: 'Malvina Abdullaeva' },
+              { id: 'p-3', title: 'Karies davolash va Estelite plomba', teeth: '16, 17', duration: '60 min', quantity: 2, price: 850000, doctor: 'Malvina Abdullaeva' },
+            ],
+          },
+          {
+            id: 102,
+            title: 'Bosqich 2',
+            description: 'Implantatsiya va ortopediya',
+            cost: 6900000,
+            status: 'Запланировано',
+            doctor: 'Server Usmanov',
+            procedures: [
+              { id: 'p-4', title: 'Tsirkoniy koronka Prettau (CAD/CAM)', teeth: '26', duration: '60 min', quantity: 1, price: 2400000, doctor: 'Server Usmanov' },
+              { id: 'p-5', title: 'Implant Osstem TS-III + formirovatel', teeth: '46', duration: '90 min', quantity: 1, price: 4500000, doctor: 'Sardor Alimov' },
+            ],
+          },
+        ],
+      },
+      {
+        id: 'v-2',
+        name: '2-variant',
+        stages: [
+          {
+            id: 201,
+            title: 'Bosqich 1',
+            description: 'Premium E.max va Straumann yechimi',
+            cost: 12800000,
+            status: 'Запланировано',
+            doctor: 'Server Usmanov',
+            procedures: [
+              { id: 'p-6', title: 'E.max keramika vinir / koronka (Premium)', teeth: '11, 21, 26', duration: '90 min', quantity: 3, price: 3600000, doctor: 'Server Usmanov' },
+              { id: 'p-7', title: 'Implant Straumann BLX (Shveytsariya)', teeth: '46', duration: '90 min', quantity: 1, price: 8000000, doctor: 'Sardor Alimov' },
+            ],
+          },
+        ],
+      },
+    ],
+  },
+];
 
 // ──────────────────────────────────────────────────────────────────────────
 // Tarmoq keshi (GET) — bo'limdan bo'limga o'tishni tezlashtiradi (SWR uslubi).
@@ -549,6 +621,102 @@ export const clinicApi = {
     return sanitized.filter((p) => p.full_name.toLowerCase().includes(q) || p.phone.includes(q));
   },
 
+  async getPatientsPage(
+    opts: {
+      page?: number;
+      pageSize?: number;
+      search?: string;
+      status?: string;
+      source?: string;
+    } = {},
+    overrideClinicId?: number
+  ): Promise<import('./types').PatientPageResponse> {
+    const cid = overrideClinicId !== undefined ? overrideClinicId : getActiveClinicId();
+    const page = Math.max(1, opts.page ?? 1);
+    const pageSize = Math.max(1, opts.pageSize ?? 12);
+    const status = opts.status || 'all';
+    const source = opts.source || 'all';
+    const search = (opts.search || '').trim();
+
+    if (isDemoClinic(cid)) {
+      const allPts = await this.getPatients(search || undefined, cid ?? undefined);
+      const counts = { all: allPts.length, debt: 0, stale: 0, incomplete: 0, good: 0 };
+      const source_counts = { all: allPts.length, dentos: 0, excel: 0 };
+      const filtered: Patient[] = [];
+      for (const p of allPts) {
+        const hasDebt = p.balance < -1;
+        const digits = (p.phone || '').replace(/\D/g, '');
+        const isIncomplete = digits.length < 7;
+        const isGood = !hasDebt && !isIncomplete;
+        if (hasDebt) counts.debt += 1;
+        if (isIncomplete) counts.incomplete += 1;
+        if (isGood) counts.good += 1;
+        if (p.source === 'excel') source_counts.excel += 1;
+        else source_counts.dentos += 1;
+
+        if (source === 'dentos' && p.source === 'excel') continue;
+        if (source === 'excel' && p.source !== 'excel') continue;
+        if (status === 'debt' && !hasDebt) continue;
+        if (status === 'incomplete_profile' && !isIncomplete) continue;
+        if (status === 'good' && !isGood) continue;
+        filtered.push(p);
+      }
+      const start = (page - 1) * pageSize;
+      const end = start + pageSize;
+      return {
+        results: filtered.slice(start, end),
+        total: filtered.length,
+        page,
+        page_size: pageSize,
+        has_more: end < filtered.length,
+        counts,
+        source_counts,
+      };
+    }
+
+    const params = new URLSearchParams();
+    params.append('page', String(page));
+    params.append('page_size', String(pageSize));
+    if (search) params.append('search', search);
+    if (status && status !== 'all') params.append('status', status);
+    if (source && source !== 'all') params.append('source', source);
+    if (cid) params.append('clinic', String(cid));
+
+    const emptyResp: import('./types').PatientPageResponse = {
+      results: [],
+      total: 0,
+      page,
+      page_size: pageSize,
+      has_more: false,
+      counts: { all: 0, debt: 0, stale: 0, incomplete: 0, good: 0 },
+      source_counts: { all: 0, dentos: 0, excel: 0 },
+    };
+
+    return safeFetch<import('./types').PatientPageResponse>(
+      `${API_BASE}/patients/?${params.toString()}`,
+      emptyResp
+    );
+  },
+
+  async getPatientById(patientId: number, overrideClinicId?: number): Promise<Patient | null> {
+    const cid = overrideClinicId !== undefined ? overrideClinicId : getActiveClinicId();
+    if (isDemoClinic(cid)) {
+      const list = await this.getPatients(undefined, cid ?? undefined);
+      return list.find((p) => p.id === patientId) || null;
+    }
+    try {
+      const res = await apiFetch(
+        `${API_BASE}/patients/${patientId}/${cid ? `?clinic=${cid}` : ''}`,
+        { headers: cid ? { 'X-Clinic-ID': String(cid) } : undefined },
+        false
+      );
+      if (!res.ok) return null;
+      return (await res.json()) as Patient;
+    } catch {
+      return null;
+    }
+  },
+
   async deletePatient(patientId: number, overrideClinicId?: number): Promise<boolean> {
     if (demoBlocked()) return false;
     bustApiCache();
@@ -800,6 +968,46 @@ export const clinicApi = {
     }
   },
 
+  async getPatientProfileRecord(patientId: number): Promise<Record<string, any> | null> {
+    if (!patientId) return null;
+    if (!isDemoClinic()) {
+      try {
+        await hydratePatientRecords(patientId);
+        const rec = readPatientRecord(patientId, 'profile', null);
+        if (rec && typeof rec === 'object') return rec as Record<string, any>;
+      } catch (e) {
+        console.warn('getPatientProfileRecord failed:', e);
+      }
+    }
+    if (typeof window !== 'undefined') {
+      try {
+        const key = `${getClinicStorageKey('32desk_patient_profile')}_${patientId}`;
+        const raw = localStorage.getItem(key);
+        if (raw) return JSON.parse(raw);
+      } catch {}
+    }
+    return null;
+  },
+
+  savePatientProfileRecord(patientId: number, profileData: Record<string, any>): void {
+    if (!patientId) return;
+    if (typeof window !== 'undefined') {
+      try {
+        const key = `${getClinicStorageKey('32desk_patient_profile')}_${patientId}`;
+        localStorage.setItem(key, JSON.stringify(profileData));
+      } catch {}
+    }
+    if (!isDemoClinic()) {
+      try {
+        savePatientRecord(patientId, 'profile', profileData);
+        // savePatientRecord snapshots `base` synchronously; priming afterwards makes immediate modal re-opens read latest values.
+        primeLocalPatientRecord(patientId, 'profile', profileData);
+      } catch (e) {
+        console.warn('savePatientProfileRecord failed:', e);
+      }
+    }
+  },
+
   async updatePatientLang(patientId: number, lang: 'uz' | 'ru' | 'en'): Promise<void> {
     return this.updatePatient(patientId, { service_lang: lang });
   },
@@ -852,6 +1060,48 @@ export const clinicApi = {
       result = result.filter((a) => !a.branch || a.branch === branchId);
     }
     return result;
+  },
+
+  async getAppointmentsRange(
+    dateFrom: string,
+    dateTo: string,
+    branchId?: number,
+    overrideClinicId?: number
+  ): Promise<Appointment[]> {
+    const cid = overrideClinicId !== undefined ? overrideClinicId : getActiveClinicId();
+    if (isDemoClinic(cid)) {
+      const all = await this.getAppointments(undefined, branchId, cid ?? undefined);
+      return all.filter((a) => {
+        const dStr = (a.start_time || '').slice(0, 10);
+        return dStr >= dateFrom && dStr <= dateTo;
+      });
+    }
+    const params = new URLSearchParams();
+    params.append('date_from', dateFrom);
+    params.append('date_to', dateTo);
+    if (branchId) params.append('branch', String(branchId));
+    if (cid) params.append('clinic', String(cid));
+    return safeFetch<Appointment[]>(`${API_BASE}/appointments/?${params.toString()}`, []);
+  },
+
+  async getAppointmentActiveDates(branchId?: number, overrideClinicId?: number): Promise<string[]> {
+    const cid = overrideClinicId !== undefined ? overrideClinicId : getActiveClinicId();
+    if (isDemoClinic(cid)) {
+      const all = await this.getAppointments(undefined, branchId, cid ?? undefined);
+      const set = new Set<string>();
+      for (const a of all) {
+        if (a.status !== 'cancelled' && a.status !== 'blocked' && a.start_time) {
+          set.add(a.start_time.slice(0, 10));
+        }
+      }
+      return Array.from(set).sort();
+    }
+    const params = new URLSearchParams();
+    if (branchId) params.append('branch', String(branchId));
+    if (cid) params.append('clinic', String(cid));
+    const qs = params.toString() ? `?${params.toString()}` : '';
+    const data = await safeFetch<{ dates?: string[] }>(`${API_BASE}/appointments/active-dates/${qs}`, { dates: [] });
+    return Array.isArray(data?.dates) ? data.dates : [];
   },
 
   async createAppointment(data: Partial<Appointment>): Promise<Appointment> {
@@ -1332,7 +1582,11 @@ export const clinicApi = {
     try {
       const stored = localStorage.getItem('32desk_patient_tooth_chart');
       const map: Record<string, Record<string, any>> = stored ? JSON.parse(stored) : {};
-      return map[patientId] || {};
+      const res = map[patientId];
+      if ((!res || Object.keys(res).length === 0) && isDemoClinic() && Number(patientId) === DEMO_SAMPLE_PATIENT_ID) {
+        return DEMO_SAMPLE_TOOTH_CHART;
+      }
+      return res || {};
     } catch {
       return {};
     }
@@ -2239,6 +2493,14 @@ export const clinicApi = {
     } catch {
       return [];
     }
+  },
+
+  getDemoSampleTreatmentPlans(patientId: number): TreatmentPlan[] {
+    if (!isDemoClinic()) return [];
+    if (Number(patientId) === DEMO_SAMPLE_PATIENT_ID || Number(patientId) === 1) {
+      return DEMO_SAMPLE_FULL_PLANS.map(p => ({ ...p, patient: patientId }));
+    }
+    return [];
   },
 
   // --- Treatment Plans (План лечения) — persisted per patient ---

@@ -198,3 +198,75 @@ class RealtimeVersionTests(TestCase):
         self.assertIn('Ertaga soat 10 da boraman', messages)
         self.assertNotIn('Pat B Secret', names)
         self.assertNotIn('Boshqa klinika xabari', messages)
+
+    def test_paginated_patients_and_appointment_dates_scoped(self):
+        client = self._login_a()
+        for i in range(15):
+            Patient.objects.create(
+                full_name=f'Batch Pat {i}',
+                phone=f'+9989011100{i:02d}',
+                clinic=self.clinic_a,
+            )
+        Patient.objects.create(full_name='Other Clinic Pat', phone='+998901234567', clinic=self.clinic_b)
+
+        p1 = client.get('/api/patients/?page=1&page_size=12', HTTP_X_CLINIC_ID=str(self.clinic_a.id))
+        self.assertEqual(p1.status_code, 200, p1.content)
+        self.assertEqual(len(p1.data['results']), 12)
+        self.assertTrue(p1.data['has_more'])
+        self.assertEqual(p1.data['total'], 16)
+
+        p2 = client.get('/api/patients/?page=2&page_size=12', HTTP_X_CLINIC_ID=str(self.clinic_a.id))
+        self.assertEqual(p2.status_code, 200)
+        self.assertEqual(len(p2.data['results']), 4)
+        self.assertFalse(p2.data['has_more'])
+
+        d1 = datetime.datetime(2026, 12, 10, 10, 0, 0)
+        d2 = datetime.datetime(2026, 12, 20, 10, 0, 0)
+        Appointment.objects.create(clinic=self.clinic_a, patient=self.pat_a, doctor=self.doc_a, start_time=d1, end_time=d1 + datetime.timedelta(minutes=30), status='new')
+        Appointment.objects.create(clinic=self.clinic_a, patient=self.pat_a, doctor=self.doc_a, start_time=d2, end_time=d2 + datetime.timedelta(minutes=30), status='cancelled')
+        doc_b = Employee.objects.create(full_name='Doc B2', clinic=self.clinic_b, role='doctor')
+        pat_b = Patient.objects.create(full_name='Pat B2', phone='+998909998811', clinic=self.clinic_b)
+        d3 = datetime.datetime(2026, 12, 25, 10, 0, 0)
+        Appointment.objects.create(clinic=self.clinic_b, patient=pat_b, doctor=doc_b, start_time=d3, end_time=d3 + datetime.timedelta(minutes=30), status='confirmed')
+
+        dates_res = client.get('/api/appointments/active-dates/', HTTP_X_CLINIC_ID=str(self.clinic_a.id))
+        self.assertEqual(dates_res.status_code, 200, dates_res.content)
+        self.assertIn('2026-12-10', dates_res.data['dates'])
+        self.assertNotIn('2026-12-20', dates_res.data['dates'])
+        self.assertNotIn('2026-12-25', dates_res.data['dates'])
+
+        range_res = client.get('/api/appointments/?date_from=2026-12-09&date_to=2026-12-12', HTTP_X_CLINIC_ID=str(self.clinic_a.id))
+        self.assertEqual(range_res.status_code, 200)
+        self.assertEqual(len(range_res.data), 1)
+
+    def test_patient_profile_record_persists(self):
+        client = self._login_a()
+        payload = {
+            'section': 'profile',
+            'version': 0,
+            'value': {
+                'lastName': 'Tulkinova',
+                'firstName': 'Ezoza',
+                'patronymic': 'Akmalovna',
+                'extraPhone': '+998 90 555 66 77',
+                'address': 'Toshkent sh., Yunusobod',
+                'questionnaire': {'hiv': 'отрицательный'},
+            },
+        }
+        put_res = client.put(
+            f'/api/patient-records/{self.pat_a.id}/',
+            payload,
+            format='json',
+            HTTP_X_CLINIC_ID=str(self.clinic_a.id),
+            **WRITE,
+        )
+        self.assertEqual(put_res.status_code, 200, put_res.content)
+        self.assertEqual(put_res.data['value']['extraPhone'], '+998 90 555 66 77')
+        self.assertEqual(put_res.data['value']['patronymic'], 'Akmalovna')
+
+        get_res = client.get(
+            f'/api/patient-records/{self.pat_a.id}/',
+            HTTP_X_CLINIC_ID=str(self.clinic_a.id),
+        )
+        self.assertEqual(get_res.status_code, 200)
+        self.assertEqual(get_res.data['profile']['value']['questionnaire']['hiv'], 'отрицательный')

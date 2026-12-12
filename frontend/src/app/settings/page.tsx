@@ -86,8 +86,8 @@ export default function SettingsPage() {
     if (!allowed) router.replace('/');
   }, [user, router]);
 
-  // Bo'limlar
-  const [activeSection, setActiveSection] = useState<'tariff' | 'profile' | 'social' | 'templates' | 'reminders' | 'chairs' | 'specialties' | 'branches' | 'storage'>('tariff');
+  // Bo'limlar (standart holatda Profil; Tarif oxirida joylashgan)
+  const [activeSection, setActiveSection] = useState<'tariff' | 'profile' | 'social' | 'templates' | 'reminders' | 'chairs' | 'specialties' | 'branches' | 'storage'>('profile');
 
   // URL ?tab= parametri bo'yicha bo'limni sinxronlash
   useEffect(() => {
@@ -619,8 +619,22 @@ export default function SettingsPage() {
     week: Record<string, string>;
     hour?: Record<string, string>;
   };
-  const [remCfg, setRemCfg] = useState<ReminderCfg | null>(null);
+  const DEFAULT_REMINDER_CFG: ReminderCfg = {
+    enabled: true,
+    send_telegram: true,
+    send_sms: true,
+    day_before: true,
+    this_week: true,
+    hour_before: true,
+    schedule_hour: 18,
+    lang: 'uz',
+    day: { uz: '', ru: '', en: '' },
+    week: { uz: '', ru: '', en: '' },
+    hour: { uz: '', ru: '', en: '' },
+  };
+  const [remCfg, setRemCfg] = useState<ReminderCfg>(DEFAULT_REMINDER_CFG);
   const [remSaving, setRemSaving] = useState(false);
+  const [remSaveMsg, setRemSaveMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
   const [remRunMsg, setRemRunMsg] = useState('');
 
   // ── Algoritmni sinash (NLP tester) ──
@@ -710,7 +724,17 @@ export default function SettingsPage() {
   useEffect(() => {
     if (!user) return;
     if (isModuleEnabled(user, 'auto_reminders')) {
-      clinicApi.getReminderConfig().then((c) => { if (c && c.day) setRemCfg(c); });
+      clinicApi.getReminderConfig().then((c) => {
+        if (c && typeof c === 'object') {
+          setRemCfg({
+            ...DEFAULT_REMINDER_CFG,
+            ...c,
+            day: { ...DEFAULT_REMINDER_CFG.day, ...(c.day || {}) },
+            week: { ...DEFAULT_REMINDER_CFG.week, ...(c.week || {}) },
+            hour: { ...DEFAULT_REMINDER_CFG.hour, ...(c.hour || {}) },
+          });
+        }
+      }).catch(() => {});
     }
     if (isModuleEnabled(user, 'ai_agent')) {
       loadAiSettings();
@@ -719,8 +743,16 @@ export default function SettingsPage() {
   const saveRemCfg = async () => {
     if (!remCfg) return;
     setRemSaving(true);
-    await clinicApi.saveReminderConfig(remCfg);
-    setRemSaving(false);
+    setRemSaveMsg(null);
+    try {
+      await clinicApi.saveReminderConfig(remCfg);
+      setRemSaveMsg({ type: 'ok', text: tr('settings2.saved') || 'Saqlandi!' });
+      setTimeout(() => setRemSaveMsg(null), 3000);
+    } catch (e: any) {
+      setRemSaveMsg({ type: 'err', text: e?.message || tr('settings2.error') || 'Saqlashda xatolik' });
+    } finally {
+      setRemSaving(false);
+    }
   };
   const runRemNow = async () => {
     setRemRunMsg(tr('settings2.sending'));
@@ -1040,12 +1072,125 @@ export default function SettingsPage() {
       </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-4 gap-6">
-        {/* Bo'limlar ro'yxati (hozircha 1 ta) */}
+        {/* Bo'limlar ro'yxati — mantiqiy ketma-ketlikda (Tarif oxirida) */}
         <aside className="lg:col-span-1">
           <nav className="space-y-1">
+            <div className="px-3 pt-1 pb-1 text-[10px] font-bold uppercase tracking-wider text-slate-400">
+              {language === 'ru' ? 'Клиника' : language === 'en' ? 'Clinic' : 'Klinika'}
+            </div>
+            <button
+              onClick={() => setActiveSection('profile')}
+              className={`w-full flex items-center gap-2.5 px-3.5 py-2.5 rounded-xl text-sm font-semibold transition cursor-pointer ${
+                activeSection === 'profile'
+                  ? 'bg-blue-600 text-white shadow-sm'
+                  : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+              }`}
+            >
+              <KeyRound className="w-4 h-4 shrink-0" />
+              <span className="truncate">{tr('settings2.profileSecurity')}</span>
+            </button>
+            <button
+              onClick={() => setActiveSection('branches')}
+              className={`w-full flex items-center gap-2.5 px-3.5 py-2.5 rounded-xl text-sm font-semibold transition cursor-pointer ${
+                activeSection === 'branches'
+                  ? 'bg-blue-600 text-white shadow-sm'
+                  : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+              }`}
+            >
+              <Building2 className="w-4 h-4 shrink-0" />
+              <span className="truncate">{tr('settings2.branches')}</span>
+            </button>
+            <button
+              onClick={() => setActiveSection('chairs')}
+              className={`w-full flex items-center gap-2.5 px-3.5 py-2.5 rounded-xl text-sm font-semibold transition cursor-pointer ${
+                activeSection === 'chairs'
+                  ? 'bg-blue-600 text-white shadow-sm'
+                  : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+              }`}
+            >
+              <Armchair className="w-4 h-4 shrink-0" />
+              <span className="truncate">{tr('settings2.workplacesChairs')}</span>
+            </button>
+            <button
+              onClick={() => setActiveSection('specialties')}
+              className={`w-full flex items-center gap-2.5 px-3.5 py-2.5 rounded-xl text-sm font-semibold transition cursor-pointer ${
+                activeSection === 'specialties'
+                  ? 'bg-blue-600 text-white shadow-sm'
+                  : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+              }`}
+            >
+              <Stethoscope className="w-4 h-4 shrink-0" />
+              <span className="truncate">{tr('settings2.specialties')}</span>
+            </button>
+
+            <div className="px-3 pt-4 pb-1 text-[10px] font-bold uppercase tracking-wider text-slate-400">
+              {language === 'ru' ? 'Связь и AI' : language === 'en' ? 'Messaging & AI' : 'Aloqa va AI'}
+            </div>
+            <button
+              onClick={() => setActiveSection('social')}
+              className={`w-full flex items-center gap-2.5 px-3.5 py-2.5 rounded-xl text-sm font-semibold transition cursor-pointer ${
+                activeSection === 'social'
+                  ? 'bg-blue-600 text-white shadow-sm'
+                  : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+              }`}
+            >
+              <Share2 className="w-4 h-4 shrink-0" />
+              <span className="truncate">{tr('settings2.socialNetworkLinking')}</span>
+            </button>
+            <button
+              onClick={() => setActiveSection('reminders')}
+              className={`w-full flex items-center justify-between px-3.5 py-2.5 rounded-xl text-sm font-semibold transition cursor-pointer ${
+                activeSection === 'reminders'
+                  ? 'bg-blue-600 text-white shadow-sm'
+                  : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+              }`}
+            >
+              <div className="flex items-center gap-2.5 min-w-0">
+                <Sparkles className={`w-4 h-4 shrink-0 ${activeSection === 'reminders' ? 'text-white' : 'text-purple-500'}`} />
+                <span className="truncate">{tr('settings2.autoRemindersAi')}</span>
+              </div>
+              {aiSettings?.has_ai_agent && (
+                <span className={`px-1.5 py-0.5 rounded text-[9px] font-bold shrink-0 ${
+                  activeSection === 'reminders'
+                    ? 'bg-white/20 text-white'
+                    : 'bg-purple-100 dark:bg-purple-950/60 text-purple-600 dark:text-purple-300 border border-purple-200 dark:border-purple-800'
+                }`}>AI</span>
+              )}
+            </button>
+            <button
+              onClick={() => setActiveSection('templates')}
+              className={`w-full flex items-center gap-2.5 px-3.5 py-2.5 rounded-xl text-sm font-semibold transition cursor-pointer ${
+                activeSection === 'templates'
+                  ? 'bg-blue-600 text-white shadow-sm'
+                  : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+              }`}
+            >
+              <MessageSquareText className="w-4 h-4 shrink-0" />
+              <span className="truncate">{tr('settings2.messageTemplates')}</span>
+            </button>
+
+            <div className="px-3 pt-4 pb-1 text-[10px] font-bold uppercase tracking-wider text-slate-400">
+              {language === 'ru' ? 'Система и тариф' : language === 'en' ? 'System & Plan' : 'Tizim va Tarif'}
+            </div>
+            <button
+              onClick={() => setActiveSection('storage')}
+              className={`w-full flex items-center justify-between px-3.5 py-2.5 rounded-xl text-sm font-semibold transition cursor-pointer ${
+                activeSection === 'storage'
+                  ? 'bg-blue-600 text-white shadow-sm'
+                  : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+              }`}
+            >
+              <div className="flex items-center gap-2.5 min-w-0">
+                <HardDrive className="w-4 h-4 shrink-0" />
+                <span className="truncate">Xotira va Quotalar</span>
+              </div>
+              {storageDetail && (storageDetail.cloud.warning || storageDetail.server.warning) && (
+                <span className="w-2.5 h-2.5 rounded-full bg-amber-400 animate-pulse shrink-0" />
+              )}
+            </button>
             <button
               onClick={() => setActiveSection('tariff')}
-              className={`w-full flex items-center justify-between px-3.5 py-2.5 rounded-xl text-sm font-semibold transition ${
+              className={`w-full flex items-center justify-between px-3.5 py-2.5 rounded-xl text-sm font-semibold transition cursor-pointer ${
                 activeSection === 'tariff'
                   ? 'bg-blue-600 text-white shadow-sm'
                   : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
@@ -1067,110 +1212,6 @@ export default function SettingsPage() {
                 {user?.planTier || 'Standard'}
               </span>
             </button>
-            <button
-              onClick={() => setActiveSection('profile')}
-              className={`w-full flex items-center gap-2.5 px-3.5 py-2.5 rounded-xl text-sm font-semibold transition ${
-                activeSection === 'profile'
-                  ? 'bg-blue-600 text-white shadow-sm'
-                  : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
-              }`}
-            >
-              <KeyRound className="w-4 h-4" />
-              <span>{tr('settings2.profileSecurity')}</span>
-            </button>
-            <button
-              onClick={() => setActiveSection('social')}
-              className={`w-full flex items-center gap-2.5 px-3.5 py-2.5 rounded-xl text-sm font-semibold transition ${
-                activeSection === 'social'
-                  ? 'bg-blue-600 text-white shadow-sm'
-                  : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
-              }`}
-            >
-              <Share2 className="w-4 h-4" />
-              <span>{tr('settings2.socialNetworkLinking')}</span>
-            </button>
-            <button
-              onClick={() => setActiveSection('templates')}
-              className={`w-full flex items-center gap-2.5 px-3.5 py-2.5 rounded-xl text-sm font-semibold transition ${
-                activeSection === 'templates'
-                  ? 'bg-blue-600 text-white shadow-sm'
-                  : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
-              }`}
-            >
-              <MessageSquareText className="w-4 h-4" />
-              <span>{tr('settings2.messageTemplates')}</span>
-            </button>
-            <button
-              onClick={() => setActiveSection('reminders')}
-              className={`w-full flex items-center justify-between px-3.5 py-2.5 rounded-xl text-sm font-semibold transition ${
-                activeSection === 'reminders'
-                  ? 'bg-blue-600 text-white shadow-sm'
-                  : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
-              }`}
-            >
-              <div className="flex items-center gap-2.5 min-w-0">
-                <Sparkles className="w-4 h-4 shrink-0 text-purple-400" />
-                <span className="truncate">{tr('settings2.autoRemindersAi')}</span>
-              </div>
-              {aiSettings?.has_ai_agent && (
-                <span className="px-1.5 py-0.5 rounded text-[9px] font-bold bg-purple-500/20 text-purple-300 border border-purple-400/30 shrink-0">AI</span>
-              )}
-            </button>
-
-            <button
-              onClick={() => setActiveSection('branches')}
-              className={`w-full flex items-center gap-2.5 px-3.5 py-2.5 rounded-xl text-sm font-semibold transition ${
-                activeSection === 'branches'
-                  ? 'bg-blue-600 text-white shadow-sm'
-                  : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
-              }`}
-            >
-              <Building2 className="w-4 h-4" />
-              <span>{tr('settings2.branches')}</span>
-            </button>
-
-            <button
-              onClick={() => setActiveSection('chairs')}
-              className={`w-full flex items-center gap-2.5 px-3.5 py-2.5 rounded-xl text-sm font-semibold transition ${
-                activeSection === 'chairs'
-                  ? 'bg-blue-600 text-white shadow-sm'
-                  : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
-              }`}
-            >
-              <Armchair className="w-4 h-4" />
-              <span>{tr('settings2.workplacesChairs')}</span>
-            </button>
-
-            <button
-              onClick={() => setActiveSection('specialties')}
-              className={`w-full flex items-center gap-2.5 px-3.5 py-2.5 rounded-xl text-sm font-semibold transition ${
-                activeSection === 'specialties'
-                  ? 'bg-blue-600 text-white shadow-sm'
-                  : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
-              }`}
-            >
-              <Stethoscope className="w-4 h-4" />
-              <span>{tr('settings2.specialties')}</span>
-            </button>
-
-            <button
-              onClick={() => setActiveSection('storage')}
-              className={`w-full flex items-center justify-between px-3.5 py-2.5 rounded-xl text-sm font-semibold transition ${
-                activeSection === 'storage'
-                  ? 'bg-blue-600 text-white shadow-sm'
-                  : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
-              }`}
-            >
-              <div className="flex items-center gap-2.5">
-                <HardDrive className="w-4 h-4" />
-                <span>Xotira va Quotalar</span>
-              </div>
-              {storageDetail && (storageDetail.cloud.warning || storageDetail.server.warning) && (
-                <span className="w-2.5 h-2.5 rounded-full bg-amber-400 animate-pulse" />
-              )}
-            </button>
-
-
           </nav>
         </aside>
 
@@ -1336,7 +1377,7 @@ export default function SettingsPage() {
                       <div className="flex justify-between">
                         <span className="text-slate-500">Filiallar limiti</span>
                         <span className="font-bold">
-                          {user?.maxBranches === null || user?.maxBranches === 0 ? 'Cheksiz' : `${user?.maxBranches ?? currentPreset.max_branches} ta`}
+                          {(user?.maxBranches ?? currentPreset.max_branches) == null || (user?.maxBranches ?? currentPreset.max_branches) === 0 ? 'Cheksiz' : `${user?.maxBranches ?? currentPreset.max_branches} ta`}
                         </span>
                       </div>
                       <div className="flex justify-between">
@@ -2116,17 +2157,17 @@ export default function SettingsPage() {
           </div>
           )}
 
-          {/* ══ AVTO-ESLATMA bo'limi ══ */}
-          {activeSection === 'reminders' && !isModuleEnabled(user, 'auto_reminders') && (
-            <TariffLockCard
-              title="Avto-eslatma va AI Administrator yopiq"
-              description="Avtomatik Telegram/SMS eslatmalar Standard tarifidan, AI Administrator esa Pro tarifidan boshlab ochiladi."
-              requiredPlan="Standard / Pro"
-              currentPlan={user?.planTier}
-            />
-          )}
-          {activeSection === 'reminders' && isModuleEnabled(user, 'auto_reminders') && remCfg && (
+          {/* ══ AVTO-ESLATMA VA AI bo'limi ══ */}
+          {activeSection === 'reminders' && (
           <div className="space-y-6">
+            {!isModuleEnabled(user, 'auto_reminders') ? (
+              <TariffLockCard
+                title="Avto-eslatma yopiq"
+                description="Avtomatik Telegram/SMS eslatmalar Standard tarifidan boshlab ochiladi."
+                requiredPlan="Standard"
+                currentPlan={user?.planTier}
+              />
+            ) : (
             <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-2xs p-6 space-y-5">
               <div className="flex items-center gap-2 pb-3 border-b border-slate-100 dark:border-slate-800">
                 <Send className="w-5 h-5 text-blue-600 dark:text-sky-400" />
@@ -2226,22 +2267,35 @@ export default function SettingsPage() {
                 <label className="block text-xs font-bold text-slate-500 mb-1.5">{tr('settings2.sundayWeeklyMessageSentAt18')}</label>
                 <textarea rows={2} value={remCfg.week[remCfg.lang] || ''} onChange={(e) => setRemCfg({ ...remCfg, week: { ...remCfg.week, [remCfg.lang]: e.target.value } })} className="w-full p-3 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl outline-none focus:border-blue-500 text-sm resize-none" />
               </div>
+              <div>
+                <label className="block text-xs font-bold text-slate-500 mb-1.5">{tr('settings2.n1HourBeforeAppointment')}</label>
+                <textarea rows={2} value={remCfg.hour?.[remCfg.lang] || ''} onChange={(e) => setRemCfg({ ...remCfg, hour: { ...(remCfg.hour || {}), [remCfg.lang]: e.target.value } })} className="w-full p-3 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl outline-none focus:border-blue-500 text-sm resize-none" />
+              </div>
 
-              <div className="flex items-center justify-between gap-3 pt-2 border-t border-slate-100 dark:border-slate-800">
+              <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-slate-100 dark:border-slate-800">
                 <div className="flex items-center gap-2">
-                  <button onClick={runRemNow} className="px-3.5 py-2 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 rounded-xl text-xs font-bold transition">
+                  <button type="button" onClick={runRemNow} className="px-3.5 py-2 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 rounded-xl text-xs font-bold transition cursor-pointer">
                     {tr('settings2.runSendNow')}
                   </button>
                   {remRunMsg && <span className="text-xs text-slate-500 font-medium">{remRunMsg}</span>}
                 </div>
-                <button onClick={saveRemCfg} disabled={remSaving} className="px-5 py-2 bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white rounded-xl text-sm font-bold flex items-center gap-1.5 transition shadow-xs">
-                  {remSaving ? <Loader2 className="w-4 h-4 animate-spin" /> : <Check className="w-4 h-4" />}
-                  {tr('settings2.save')}
-                </button>
+                <div className="flex items-center gap-3">
+                  {remSaveMsg && (
+                    <span className={`text-xs font-bold ${remSaveMsg.type === 'ok' ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'}`}>
+                      {remSaveMsg.text}
+                    </span>
+                  )}
+                  <button type="button" onClick={saveRemCfg} disabled={remSaving} className="px-5 py-2 bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white rounded-xl text-sm font-bold flex items-center gap-1.5 transition shadow-xs cursor-pointer">
+                    {remSaving ? <Loader2 className="w-4 h-4 animate-spin" /> : <Check className="w-4 h-4" />}
+                    {tr('settings2.save')}
+                  </button>
+                </div>
               </div>
             </div>
+            )}
 
             {/* ══ JONLI NLP ALGORITM SINOVI (Bemor javobini tahlil qilish) ══ */}
+            {isModuleEnabled(user, 'auto_reminders') && (
             <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-2xs p-6 space-y-4">
               <div className="flex items-center gap-2 pb-2 border-b border-slate-100 dark:border-slate-800">
                 <div className="w-8 h-8 rounded-xl bg-purple-50 dark:bg-purple-950/60 border border-purple-200 dark:border-purple-800 flex items-center justify-center text-purple-600 dark:text-purple-400">
@@ -2388,6 +2442,7 @@ export default function SettingsPage() {
                 </div>
               )}
             </div>
+            )}
 
             {/* ══ 2-MODUL: AI ADMINISTRATOR VA ONLAYN QABULGA YOZISH (AI AGENT) ══ */}
             <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-2xs p-6 space-y-5">

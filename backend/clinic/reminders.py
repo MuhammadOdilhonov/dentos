@@ -599,12 +599,12 @@ def config(request):
 
     if request.method == 'POST':
         cfg = _config(clinic_id)
-        for k in ('enabled', 'send_telegram', 'send_sms', 'day_before', 'this_week', 'schedule_hour'):
+        for k in ('enabled', 'send_telegram', 'send_sms', 'day_before', 'this_week', 'hour_before', 'schedule_hour'):
             if k in request.data:
                 cfg[k] = request.data.get(k)
         if 'lang' in request.data:
             cfg['lang'] = str(request.data.get('lang') or 'uz')
-        for grp in ('day', 'week'):
+        for grp in ('day', 'week', 'hour'):
             if grp in request.data and isinstance(request.data.get(grp), dict):
                 m = dict(cfg[grp])
                 m.update(request.data.get(grp))

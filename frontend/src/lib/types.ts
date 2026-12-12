@@ -197,6 +197,28 @@ export interface Patient {
   assigned_doctor_name?: string | null;
   photo?: string;
   attachments?: string[];
+  has_stale?: boolean;
+  total_apts?: number;
+}
+
+export interface PatientPageResponse {
+  results: Patient[];
+  total: number;
+  page: number;
+  page_size: number;
+  has_more: boolean;
+  counts: {
+    all: number;
+    debt: number;
+    stale: number;
+    incomplete: number;
+    good: number;
+  };
+  source_counts: {
+    all: number;
+    dentos: number;
+    excel: number;
+  };
 }
 
 export type AppointmentStatus =

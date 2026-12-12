@@ -806,7 +806,7 @@ class DoctorNaryadRateViewSet(TenantViewSet):
         serializer.instance = obj
 
 class PatientViewSet(TenantViewSet):
-    queryset = Patient.objects.all().order_by('-created_at')
+    queryset = Patient.objects.all().select_related('branch', 'assigned_doctor').order_by('-created_at')
     serializer_class = PatientSerializer
 
     def get_queryset(self):
@@ -827,6 +827,115 @@ class PatientViewSet(TenantViewSet):
             for tok in tokens:
                 qs = qs.filter(build_patient_token_q(tok))
         return qs
+
+    def list(self, request, *args, **kwargs):
+        page_param = request.query_params.get('page')
+        size_param = request.query_params.get('page_size')
+        if page_param is None and size_param is None:
+            return super().list(request, *args, **kwargs)
+
+        from django.db.models import Exists, OuterRef, Count, IntegerField, Subquery, Value
+        from django.db.models.functions import Coalesce
+
+        try:
+            page = max(1, int(page_param or 1))
+        except (TypeError, ValueError):
+            page = 1
+        try:
+            page_size = min(100, max(1, int(size_param or 12)))
+        except (TypeError, ValueError):
+            page_size = 12
+
+        status_filter = (request.query_params.get('status') or 'all').strip()
+        source_filter = (request.query_params.get('source') or 'all').strip()
+
+        base_qs = self.get_queryset()
+        one_day_ago = timezone.now() - datetime.timedelta(hours=24)
+        stale_sq = Appointment.objects.filter(
+            patient_id=OuterRef('pk'),
+            start_time__lt=one_day_ago,
+        ).exclude(status__in=['completed', 'cancelled'])
+        apts_count_sq = (
+            Appointment.objects.filter(patient_id=OuterRef('pk'))
+            .values('patient_id')
+            .annotate(c=Count('id'))
+            .values('c')[:1]
+        )
+        rows = list(
+            base_qs.annotate(
+                _has_stale=Exists(stale_sq),
+                _total_apts=Coalesce(Subquery(apts_count_sq, output_field=IntegerField()), Value(0)),
+            ).values_list('id', 'balance', 'phone', 'source', '_has_stale', '_total_apts')
+        )
+
+        counts = {'all': len(rows), 'debt': 0, 'stale': 0, 'incomplete': 0, 'good': 0}
+        source_counts = {'all': len(rows), 'dentos': 0, 'excel': 0}
+        filtered_meta = {}
+        filtered_ids = []
+
+        for pid, bal, phone, source, has_stale, total_apts in rows:
+            bal_val = float(bal or 0)
+            has_debt = bal_val < -1
+            digits = re.sub(r'\D', '', phone or '')
+            is_incomplete = len(digits) < 7
+            is_stale = bool(has_stale)
+            is_good = not has_debt and not is_stale and not is_incomplete
+
+            if has_debt:
+                counts['debt'] += 1
+            if is_stale:
+                counts['stale'] += 1
+            if is_incomplete:
+                counts['incomplete'] += 1
+            if is_good:
+                counts['good'] += 1
+
+            if source == 'excel':
+                source_counts['excel'] += 1
+            else:
+                source_counts['dentos'] += 1
+
+            if source_filter == 'dentos' and source == 'excel':
+                continue
+            if source_filter == 'excel' and source != 'excel':
+                continue
+            if status_filter == 'debt' and not has_debt:
+                continue
+            if status_filter == 'stale_appointments' and not is_stale:
+                continue
+            if status_filter == 'incomplete_profile' and not is_incomplete:
+                continue
+            if status_filter == 'good' and not is_good:
+                continue
+
+            filtered_ids.append(pid)
+            filtered_meta[pid] = {'has_stale': is_stale, 'total_apts': int(total_apts or 0)}
+
+        total = len(filtered_ids)
+        start = (page - 1) * page_size
+        end = start + page_size
+        page_ids = filtered_ids[start:end]
+
+        by_id = {
+            obj.pk: obj
+            for obj in Patient.objects.filter(pk__in=page_ids).select_related('branch', 'assigned_doctor')
+        }
+        ordered_objs = [by_id[pid] for pid in page_ids if pid in by_id]
+        serialized = self.get_serializer(ordered_objs, many=True).data
+        for item in serialized:
+            meta = filtered_meta.get(item['id'], {})
+            item['has_stale'] = meta.get('has_stale', False)
+            item['total_apts'] = meta.get('total_apts', 0)
+
+        return Response({
+            'results': serialized,
+            'total': total,
+            'page': page,
+            'page_size': page_size,
+            'has_more': end < total,
+            'counts': counts,
+            'source_counts': source_counts,
+        })
 
     def perform_create(self, serializer):
         clinic_id = get_clinic_id(self.request)
@@ -1122,6 +1231,21 @@ class AppointmentViewSet(TenantViewSet):
             except ValueError:
                 pass
 
+        date_from_str = self.request.query_params.get('date_from', None)
+        date_to_str = self.request.query_params.get('date_to', None)
+        if date_from_str:
+            try:
+                df = datetime.datetime.strptime(date_from_str, '%Y-%m-%d').date()
+                qs = qs.filter(start_time__date__gte=df)
+            except ValueError:
+                pass
+        if date_to_str:
+            try:
+                dt_end = datetime.datetime.strptime(date_to_str, '%Y-%m-%d').date()
+                qs = qs.filter(start_time__date__lte=dt_end)
+            except ValueError:
+                pass
+
         if doctor_id:
             qs = qs.filter(doctor_id=doctor_id)
 
@@ -1133,6 +1257,13 @@ class AppointmentViewSet(TenantViewSet):
             qs = qs.filter(branch_id=branch_id)
 
         return qs
+
+    @action(detail=False, methods=['get'], url_path='active-dates')
+    def active_dates(self, request):
+        """Kalendar nuqtalari uchun yozuvlar mavjud barcha sanalar (YYYY-MM-DD)."""
+        qs = self.get_queryset().exclude(status__in=['cancelled', 'blocked'])
+        date_list = [d.strftime('%Y-%m-%d') for d in qs.dates('start_time', 'day', order='ASC') if d]
+        return Response({'dates': date_list})
 
     def destroy(self, request, *args, **kwargs):
         from django.db import transaction
@@ -2144,6 +2275,11 @@ def serve_dental_media_sample(request, sample_type):
         filename = 'Odilxonova_Muslimaxon_3D_CBCT.zip'
     elif sample_type == 'scan':
         path = r'C:\Users\user\Downloads\Telegram Desktop\160926-Nasarullaev Shaxruh проект.zip'
+        if not os.path.exists(path):
+            path = os.path.join(
+                settings.BASE_DIR, 'media', 'patient_media', '16', '55', 'skan',
+                '160926-Nasarullaev_Shaxruh_проект_5XJ1JPN.zip',
+            )
         filename = '160926_Nasarullaev_Shaxruh_scan.zip'
     else:
         raise Http404("Noma'lum namuna turi")
